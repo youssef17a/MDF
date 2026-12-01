@@ -1,0 +1,1190 @@
+import React, { useEffect, useState } from 'react';
+import { Upload, X } from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import { autoTrimWhiteBorders, renderPdfPageToDataUrl } from '../lib/docImage';
+import { PREVIEW_SIZE_PRESETS } from '../lib/utils';
+import type {
+  Documento,
+  EstadoMulta,
+  EstadoVehiculo,
+  Multa,
+  Persona,
+  TipoDocumento,
+  Vehiculo,
+} from '../types';
+
+const TIPOS_DOC: TipoDocumento[] = [
+  'DNI',
+  'Pasaporte',
+  'Carnet Conducir',
+  'Declaración',
+  'Permiso Circulación',
+  'Seguro',
+  'Contrato',
+  'Multa PDF',
+  'Otro',
+];
+
+const ESTADOS_VEHICULO: EstadoVehiculo[] = ['Activo', 'Baja temporal', 'Vendido'];
+const ESTADOS_MULTA: EstadoMulta[] = ['Pendiente', 'Gestionada', 'Pagada', 'Recurrida'];
+
+function ModalShell({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl bg-[#121216] border border-white/10 rounded-xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between">
+          <h3 className="text-base font-semibold text-white">{title}</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar ventana"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-6 overflow-y-auto">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+const inputCls =
+  'w-full bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-red-500 transition-colors';
+const labelCls = 'block text-xs font-medium text-zinc-400 mb-1.5';
+
+export function PersonaModal({
+  initial,
+  onClose,
+  onSaved,
+}: {
+  initial?: Persona | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState({
+    nombre: initial?.nombre || '',
+    apellidos: initial?.apellidos || '',
+    dni: initial?.dni || '',
+    num_soporte: initial?.num_soporte || '',
+    fecha_nacimiento: initial?.fecha_nacimiento || '',
+    fecha_validez: initial?.fecha_validez || '',
+    lugar_nacimiento: initial?.lugar_nacimiento || '',
+    nacionalidad: initial?.nacionalidad || '',
+    sexo: initial?.sexo || '',
+    telefono: initial?.telefono || '',
+    email: initial?.email || '',
+    direccion: initial?.direccion || '',
+    ciudad: initial?.ciudad || '',
+    codigo_postal: initial?.codigo_postal || '',
+    notas: initial?.notas || '',
+  });
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const url = initial ? `/api/personas/${initial.id}` : '/api/personas';
+      const res = await apiFetch(url, {
+        method: initial ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(form),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error guardando persona');
+      onSaved();
+      onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error inesperado');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell title={initial ? 'Editar Persona' : 'Nueva Persona'} onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Nombre *</label>
+            <input
+              required
+              className={inputCls}
+              value={form.nombre}
+              onChange={(e) => setForm({ ...form, nombre: e.target.value })}
+              placeholder="Ej. María Ángela"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Apellidos *</label>
+            <input
+              required
+              className={inputCls}
+              value={form.apellidos}
+              onChange={(e) => setForm({ ...form, apellidos: e.target.value })}
+              placeholder="Ej. Martínez García"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Número DNI / NIE *</label>
+            <input
+              required
+              className={`${inputCls} font-mono uppercase`}
+              value={form.dni}
+              onChange={(e) => setForm({ ...form, dni: e.target.value.toUpperCase() })}
+              placeholder="34567891A"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Nº Soporte (IDES)</label>
+            <input
+              className={`${inputCls} font-mono uppercase`}
+              value={form.num_soporte}
+              onChange={(e) => setForm({ ...form, num_soporte: e.target.value.toUpperCase() })}
+              placeholder="CAN743128"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Sexo</label>
+            <select
+              className={inputCls}
+              value={form.sexo}
+              onChange={(e) => setForm({ ...form, sexo: e.target.value })}
+            >
+              <option value="">Sin especificar</option>
+              <option value="H">H (Hombre)</option>
+              <option value="M">M (Mujer)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Fecha de nacimiento</label>
+            <input
+              type="date"
+              className={`${inputCls} font-mono`}
+              value={form.fecha_nacimiento}
+              onChange={(e) => setForm({ ...form, fecha_nacimiento: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Fecha validez DNI</label>
+            <input
+              type="date"
+              className={`${inputCls} font-mono`}
+              value={form.fecha_validez}
+              onChange={(e) => setForm({ ...form, fecha_validez: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Nacionalidad</label>
+            <input
+              className={inputCls}
+              value={form.nacionalidad}
+              onChange={(e) => setForm({ ...form, nacionalidad: e.target.value })}
+              placeholder="Española"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="sm:col-span-1">
+            <label className={labelCls}>Lugar de nacimiento</label>
+            <input
+              className={inputCls}
+              value={form.lugar_nacimiento}
+              onChange={(e) => setForm({ ...form, lugar_nacimiento: e.target.value })}
+              placeholder="Madrid (Madrid)"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Teléfono</label>
+            <input
+              className={`${inputCls} font-mono`}
+              value={form.telefono}
+              onChange={(e) => setForm({ ...form, telefono: e.target.value })}
+              placeholder="+34 600 000 000"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Correo electrónico</label>
+            <input
+              type="email"
+              className={inputCls}
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              placeholder="nombre@correo.es"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+          <div className="sm:col-span-2">
+            <label className={labelCls}>Domicilio</label>
+            <input
+              className={inputCls}
+              value={form.direccion}
+              onChange={(e) => setForm({ ...form, direccion: e.target.value })}
+              placeholder="Calle, número, piso..."
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Ciudad</label>
+            <input
+              className={inputCls}
+              value={form.ciudad}
+              onChange={(e) => setForm({ ...form, ciudad: e.target.value })}
+              placeholder="Madrid"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Código Postal</label>
+            <input
+              className={`${inputCls} font-mono`}
+              value={form.codigo_postal}
+              onChange={(e) => setForm({ ...form, codigo_postal: e.target.value })}
+              placeholder="28001"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Notas internas</label>
+          <textarea
+            rows={2}
+            className={inputCls}
+            value={form.notas}
+            onChange={(e) => setForm({ ...form, notas: e.target.value })}
+            placeholder="Observaciones relevantes..."
+          />
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-white/10 text-sm text-zinc-300 hover:bg-white/5 whitespace-nowrap shrink-0"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            {saving ? 'Guardando...' : initial ? 'Guardar Cambios' : 'Registrar Persona'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function DocumentoUploadModal({
+  personas,
+  defaultPersonaId,
+  onClose,
+  onUploaded,
+}: {
+  personas: Persona[];
+  defaultPersonaId?: number;
+  onClose: () => void;
+  onUploaded: (docId?: number) => void;
+}) {
+  const [personaId, setPersonaId] = useState<number>(defaultPersonaId || personas[0]?.id || 0);
+  const [titulo, setTitulo] = useState('');
+  const [tipo, setTipo] = useState<TipoDocumento>('DNI');
+  const [esPrincipal, setEsPrincipal] = useState(true);
+  const [autoTrim, setAutoTrim] = useState(true);
+  const [previewSize, setPreviewSize] = useState<string>('card');
+  const [fechaDocumento, setFechaDocumento] = useState('');
+  const [notas, setNotas] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [error, setError] = useState('');
+  const [uploading, setUploading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!file) {
+      setError('Selecciona una imagen (JPG, PNG, WEBP) o un archivo PDF.');
+      return;
+    }
+    setError('');
+    setUploading(true);
+    try {
+      let autoCrop = { x: 0, y: 0, w: 100, h: 100 };
+      if (autoTrim) {
+        const objUrl = URL.createObjectURL(file);
+        try {
+          if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+            const page = await renderPdfPageToDataUrl(objUrl, 1, 1.6);
+            autoCrop = await autoTrimWhiteBorders(page.dataUrl);
+          } else {
+            autoCrop = await autoTrimWhiteBorders(objUrl);
+          }
+        } catch {
+          // fallback silencioso a documento completo
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      }
+
+      const fd = new FormData();
+      fd.append('persona_id', String(personaId));
+      fd.append('titulo', titulo.trim() || file.name);
+      fd.append('tipo', tipo);
+      fd.append('es_principal_dni', esPrincipal ? '1' : '0');
+      fd.append('crop_x', String(autoCrop.x));
+      fd.append('crop_y', String(autoCrop.y));
+      fd.append('crop_w', String(autoCrop.w));
+      fd.append('crop_h', String(autoCrop.h));
+      fd.append('preview_size', previewSize);
+      if (fechaDocumento) fd.append('fecha_documento', fechaDocumento);
+      if (notas) fd.append('notas', notas);
+      fd.append('archivo', file);
+
+      const res = await apiFetch('/api/documentos', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error subiendo documento');
+      onUploaded(data.id);
+      onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error al subir');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <ModalShell title="Subir Documento / Pasaporte / DNI" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
+        {!defaultPersonaId && (
+          <div>
+            <label className={labelCls}>Persona asociada *</label>
+            <select
+              required
+              className={inputCls}
+              value={personaId}
+              onChange={(e) => setPersonaId(Number(e.target.value))}
+            >
+              {personas.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.apellidos}, {p.nombre} ({p.dni})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Tipo de documento *</label>
+            <select
+              className={inputCls}
+              value={tipo}
+              onChange={(e) => {
+                const next = e.target.value as TipoDocumento;
+                setTipo(next);
+                setEsPrincipal(next === 'DNI' || next === 'Pasaporte');
+                setPreviewSize(
+                  next === 'Pasaporte' ? 'passport' : next === 'DNI' ? 'card' : 'md'
+                );
+              }}
+            >
+              {TIPOS_DOC.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Tamaño de vista previa</label>
+            <select
+              className={inputCls}
+              value={previewSize}
+              onChange={(e) => setPreviewSize(e.target.value)}
+            >
+              {PREVIEW_SIZE_PRESETS.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Fecha del documento</label>
+            <input
+              type="date"
+              className={`${inputCls} font-mono`}
+              value={fechaDocumento}
+              onChange={(e) => setFechaDocumento(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Título descriptivo *</label>
+          <input
+            required
+            className={inputCls}
+            value={titulo}
+            onChange={(e) => setTitulo(e.target.value)}
+            placeholder="Ej. Pasaporte 2026, DNI Anverso o Declaración Renta"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoTrim}
+              onChange={(e) => setAutoTrim(e.target.checked)}
+              className="rounded border-white/20 bg-[#09090B] accent-red-600"
+            />
+            Recortar automáticamente bordes blancos del escáner al subir (ideal para Pasaporte/DNI/PDF)
+          </label>
+          <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={esPrincipal}
+              onChange={(e) => setEsPrincipal(e.target.checked)}
+              className="rounded border-white/20 bg-[#09090B] accent-red-600"
+            />
+            Mostrar como documento principal al abrir la ficha
+          </label>
+        </div>
+
+        <div>
+          <label className={labelCls}>Archivo (JPG, PNG, WEBP o PDF — máx 15 MB) *</label>
+          <label className="flex flex-col items-center justify-center w-full h-32 rounded-lg border border-dashed border-white/15 bg-[#09090B] hover:border-red-500/50 cursor-pointer transition-colors px-4 text-center">
+            <Upload className="w-6 h-6 text-red-500 mb-2" />
+            <span className="text-xs font-medium text-zinc-200">
+              {file ? file.name : 'Haz clic para seleccionar imagen o PDF'}
+            </span>
+            <span className="text-xs text-zinc-500 mt-0.5">
+              Se ajustará al tamaño del documento sin mostrar márgenes blancos
+            </span>
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const picked = e.target.files?.[0] || null;
+                setFile(picked);
+                if (picked && !titulo) {
+                  setTitulo(picked.name.replace(/\.[^.]+$/, ''));
+                }
+              }}
+            />
+          </label>
+        </div>
+
+        <div>
+          <label className={labelCls}>Notas</label>
+          <input
+            className={inputCls}
+            value={notas}
+            onChange={(e) => setNotas(e.target.value)}
+            placeholder="Anotaciones sobre vigencia o contenido..."
+          />
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-white/10 text-sm text-zinc-300 hover:bg-white/5 whitespace-nowrap shrink-0"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={uploading}
+            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            {uploading ? 'Procesando y subiendo...' : 'Guardar Documento'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function DocumentoEditModal({
+  doc,
+  onClose,
+  onSaved,
+}: {
+  doc: Documento;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [titulo, setTitulo] = useState(doc.titulo);
+  const [tipo, setTipo] = useState<TipoDocumento>(doc.tipo);
+  const [esPrincipal, setEsPrincipal] = useState(doc.es_principal_dni === 1);
+  const [fechaDocumento, setFechaDocumento] = useState(doc.fecha_documento || '');
+  const [notas, setNotas] = useState(doc.notas || '');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await apiFetch(`/api/documentos/${doc.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          titulo,
+          tipo,
+          es_principal_dni: esPrincipal,
+          fecha_documento: fechaDocumento,
+          notas,
+        }),
+      });
+      onSaved();
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell title="Editar Metadatos del Documento" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className={labelCls}>Título *</label>
+          <input
+            required
+            className={inputCls}
+            value={titulo}
+            onChange={(e) => setTitulo(e.target.value)}
+          />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tipo</label>
+            <select
+              className={inputCls}
+              value={tipo}
+              onChange={(e) => setTipo(e.target.value as TipoDocumento)}
+            >
+              {TIPOS_DOC.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Fecha del documento</label>
+            <input
+              type="date"
+              className={`${inputCls} font-mono`}
+              value={fechaDocumento}
+              onChange={(e) => setFechaDocumento(e.target.value)}
+            />
+          </div>
+        </div>
+        <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={esPrincipal}
+            onChange={(e) => setEsPrincipal(e.target.checked)}
+            className="accent-red-600"
+          />
+          Marcar como DNI / documento principal de esta persona
+        </label>
+        <div>
+          <label className={labelCls}>Notas</label>
+          <textarea
+            rows={2}
+            className={inputCls}
+            value={notas}
+            onChange={(e) => setNotas(e.target.value)}
+          />
+        </div>
+        <div className="flex justify-end gap-3 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-white/10 text-sm text-zinc-300 hover:bg-white/5"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-medium text-white"
+          >
+            {saving ? 'Guardando...' : 'Actualizar'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function VehiculoModal({
+  personas,
+  initial,
+  defaultPersonaId,
+  onClose,
+  onSaved,
+}: {
+  personas: Persona[];
+  initial?: Vehiculo | null;
+  defaultPersonaId?: number;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState({
+    persona_id: initial?.persona_id ?? defaultPersonaId ?? '',
+    matricula: initial?.matricula || '',
+    marca: initial?.marca || '',
+    modelo: initial?.modelo || '',
+    anio: initial?.anio ? String(initial.anio) : '',
+    color: initial?.color || '',
+    bastidor: initial?.bastidor || '',
+    fecha_itv: initial?.fecha_itv || '',
+    seguro_compania: initial?.seguro_compania || '',
+    estado: (initial?.estado || 'Activo') as EstadoVehiculo,
+    notas: initial?.notas || '',
+  });
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const url = initial ? `/api/vehiculos/${initial.id}` : '/api/vehiculos';
+      const res = await apiFetch(url, {
+        method: initial ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...form,
+          persona_id: form.persona_id ? Number(form.persona_id) : null,
+          anio: form.anio ? Number(form.anio) : null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error guardando vehículo');
+      onSaved();
+      onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error inesperado');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell title={initial ? 'Editar Vehículo' : 'Nuevo Vehículo'} onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Persona asignada</label>
+            <select
+              className={inputCls}
+              value={form.persona_id}
+              onChange={(e) => setForm({ ...form, persona_id: e.target.value })}
+            >
+              <option value="">Sin asignar</option>
+              {personas.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.apellidos}, {p.nombre} ({p.dni})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Matrícula *</label>
+            <input
+              required
+              className={`${inputCls} font-mono uppercase`}
+              value={form.matricula}
+              onChange={(e) => setForm({ ...form, matricula: e.target.value.toUpperCase() })}
+              placeholder="4567LMN"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Marca *</label>
+            <input
+              required
+              className={inputCls}
+              value={form.marca}
+              onChange={(e) => setForm({ ...form, marca: e.target.value })}
+              placeholder="Toyota"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Modelo *</label>
+            <input
+              required
+              className={inputCls}
+              value={form.modelo}
+              onChange={(e) => setForm({ ...form, modelo: e.target.value })}
+              placeholder="Corolla"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Año</label>
+            <input
+              type="number"
+              className={`${inputCls} font-mono`}
+              value={form.anio}
+              onChange={(e) => setForm({ ...form, anio: e.target.value })}
+              placeholder="2023"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Bastidor (VIN)</label>
+            <input
+              className={`${inputCls} font-mono uppercase`}
+              value={form.bastidor}
+              onChange={(e) => setForm({ ...form, bastidor: e.target.value.toUpperCase() })}
+              placeholder="1FADP5CU3FL123456"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Color</label>
+            <input
+              className={inputCls}
+              value={form.color}
+              onChange={(e) => setForm({ ...form, color: e.target.value })}
+              placeholder="Negro"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Próxima ITV</label>
+            <input
+              type="date"
+              className={`${inputCls} font-mono`}
+              value={form.fecha_itv}
+              onChange={(e) => setForm({ ...form, fecha_itv: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Aseguradora</label>
+            <input
+              className={inputCls}
+              value={form.seguro_compania}
+              onChange={(e) => setForm({ ...form, seguro_compania: e.target.value })}
+              placeholder="Mapfre"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Estado</label>
+            <select
+              className={inputCls}
+              value={form.estado}
+              onChange={(e) => setForm({ ...form, estado: e.target.value as EstadoVehiculo })}
+            >
+              {ESTADOS_VEHICULO.map((est) => (
+                <option key={est} value={est}>
+                  {est}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Notas</label>
+          <textarea
+            rows={2}
+            className={inputCls}
+            value={form.notas}
+            onChange={(e) => setForm({ ...form, notas: e.target.value })}
+          />
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-white/10 text-sm text-zinc-300 hover:bg-white/5"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-medium text-white"
+          >
+            {saving ? 'Guardando...' : initial ? 'Guardar Cambios' : 'Registrar Vehículo'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function MultaModal({
+  personas,
+  vehiculos,
+  initial,
+  defaultPersonaId,
+  onClose,
+  onSaved,
+}: {
+  personas: Persona[];
+  vehiculos: Vehiculo[];
+  initial?: Multa | null;
+  defaultPersonaId?: number;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState({
+    persona_id: initial?.persona_id ?? defaultPersonaId ?? personas[0]?.id ?? 0,
+    vehiculo_id: initial?.vehiculo_id ?? '',
+    numero_expediente: initial?.numero_expediente || `EXP-${new Date().getFullYear()}-`,
+    concepto: initial?.concepto || '',
+    fecha_infraccion: initial?.fecha_infraccion || new Date().toISOString().slice(0, 10),
+    lugar: initial?.lugar || '',
+    estado: (initial?.estado || 'Pendiente') as EstadoMulta,
+    notas: initial?.notas || '',
+  });
+  const [file, setFile] = useState<File | null>(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!form.persona_id && personas[0]?.id) {
+      setForm((f) => ({ ...f, persona_id: personas[0].id }));
+    }
+  }, [personas, form.persona_id]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const fd = new FormData();
+      fd.append('persona_id', String(form.persona_id));
+      if (form.vehiculo_id) fd.append('vehiculo_id', String(form.vehiculo_id));
+      fd.append('numero_expediente', form.numero_expediente);
+      fd.append('concepto', form.concepto);
+      fd.append('fecha_infraccion', form.fecha_infraccion);
+      fd.append('lugar', form.lugar);
+      fd.append('estado', form.estado);
+      fd.append('notas', form.notas);
+      if (file) fd.append('archivo', file);
+
+      const url = initial ? `/api/multas/${initial.id}` : '/api/multas';
+      const res = await apiFetch(url, {
+        method: initial ? 'PUT' : 'POST',
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error guardando multa');
+      onSaved();
+      onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error inesperado');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell title={initial ? 'Editar Multa' : 'Subir y Asociar Multa'} onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Persona asociada *</label>
+            <select
+              required
+              className={inputCls}
+              value={form.persona_id}
+              onChange={(e) => setForm({ ...form, persona_id: Number(e.target.value) })}
+            >
+              {personas.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.apellidos}, {p.nombre} ({p.dni})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Vehículo asociado</label>
+            <select
+              className={inputCls}
+              value={form.vehiculo_id}
+              onChange={(e) => setForm({ ...form, vehiculo_id: e.target.value })}
+            >
+              <option value="">Sin vehículo asociado</option>
+              {vehiculos.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.matricula} — {v.marca} {v.modelo}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Nº Expediente *</label>
+            <input
+              required
+              className={`${inputCls} font-mono uppercase`}
+              value={form.numero_expediente}
+              onChange={(e) => setForm({ ...form, numero_expediente: e.target.value.toUpperCase() })}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Fecha *</label>
+            <input
+              type="date"
+              required
+              className={`${inputCls} font-mono`}
+              value={form.fecha_infraccion}
+              onChange={(e) => setForm({ ...form, fecha_infraccion: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Estado</label>
+            <select
+              className={inputCls}
+              value={form.estado}
+              onChange={(e) => setForm({ ...form, estado: e.target.value as EstadoMulta })}
+            >
+              {ESTADOS_MULTA.map((est) => (
+                <option key={est} value={est}>
+                  {est}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Concepto / Motivo de la multa *</label>
+          <input
+            required
+            className={inputCls}
+            value={form.concepto}
+            onChange={(e) => setForm({ ...form, concepto: e.target.value })}
+            placeholder="Ej. Radar A-6, Zona Bajas Emisiones..."
+          />
+        </div>
+
+        <div>
+          <label className={labelCls}>Lugar / Organismo</label>
+          <input
+            className={inputCls}
+            value={form.lugar}
+            onChange={(e) => setForm({ ...form, lugar: e.target.value })}
+            placeholder="Ej. DGT / Ayuntamiento de Madrid"
+          />
+        </div>
+
+        <div>
+          <label className={labelCls}>
+            Archivo de la multa (PDF o foto JPG/PNG/WEBP){initial?.nombre_archivo ? ` — actual: ${initial.nombre_archivo}` : ''}
+          </label>
+          <label className="flex flex-col items-center justify-center w-full h-28 rounded-lg border border-dashed border-white/15 bg-[#09090B] hover:border-red-500/50 cursor-pointer transition-colors px-4 text-center">
+            <Upload className="w-5 h-5 text-red-500 mb-1.5" />
+            <span className="text-xs font-medium text-zinc-200">
+              {file ? file.name : 'Haz clic para adjuntar documento de la multa (opcional)'}
+            </span>
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              className="hidden"
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+            />
+          </label>
+        </div>
+
+        <div>
+          <label className={labelCls}>Notas</label>
+          <textarea
+            rows={2}
+            className={inputCls}
+            value={form.notas}
+            onChange={(e) => setForm({ ...form, notas: e.target.value })}
+          />
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-white/10 text-sm text-zinc-300 hover:bg-white/5"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-medium text-white"
+          >
+            {saving ? 'Guardando...' : initial ? 'Guardar Cambios' : 'Guardar Multa'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function ChangePasswordModal({ onClose }: { onClose: () => void }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (newPassword !== confirmPassword) {
+      setError('Las contraseñas nuevas no coinciden.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await apiFetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo cambiar la contraseña');
+      setSuccess(true);
+      setTimeout(() => onClose(), 1000);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error inesperado');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell title="Cambiar Mi Contraseña" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+        {success && (
+          <div className="p-3 rounded-lg bg-emerald-950/50 border border-emerald-500/40 text-xs text-emerald-200">
+            Contraseña actualizada correctamente.
+          </div>
+        )}
+
+        <div>
+          <label className={labelCls}>Contraseña actual *</label>
+          <input
+            required
+            type="password"
+            className={inputCls}
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+          />
+        </div>
+        <div>
+          <label className={labelCls}>Nueva contraseña (mínimo 6 caracteres) *</label>
+          <input
+            required
+            minLength={6}
+            type="password"
+            className={inputCls}
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+          />
+        </div>
+        <div>
+          <label className={labelCls}>Confirmar nueva contraseña *</label>
+          <input
+            required
+            minLength={6}
+            type="password"
+            className={inputCls}
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+          />
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-white/10 text-sm text-zinc-300 hover:bg-white/5"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-medium text-white"
+          >
+            {saving ? 'Actualizando...' : 'Actualizar Contraseña'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}

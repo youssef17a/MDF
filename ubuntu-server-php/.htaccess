@@ -1,0 +1,21 @@
+Options -Indexes
+ServerSignature Off
+
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+    Header set X-Frame-Options "SAMEORIGIN"
+</IfModule>
+
+# Proteger archivo de credenciales locales
+<Files ".env.php">
+    Require all denied
+</Files>
+
+# Bloquear ejecución de PHP dentro de uploads/
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^uploads/.*\.(php|phtml|php3|php4|php5|phar|cgi|pl)$ - [F,L,NC]
+</IfModule>
+
+php_value upload_max_filesize 20M
+php_value post_max_size 24M

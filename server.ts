@@ -1,0 +1,1629 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import dotenv from 'dotenv';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
+import { createServer as createViteServer } from 'vite';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT || 3000);
+const ROOT_DIR = process.cwd();
+const DATA_DIR = path.resolve(ROOT_DIR, 'data');
+const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
+const UBUNTU_KIT_DIR = path.resolve(ROOT_DIR, 'ubuntu-server-php');
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+const db = new DatabaseSync(path.join(DATA_DIR, 'expediente.db'));
+db.exec('PRAGMA foreign_keys = ON;');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS usuarios (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    nombre_completo TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    rol TEXT NOT NULL DEFAULT 'consulta',
+    activo INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS personas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT NOT NULL,
+    apellidos TEXT NOT NULL,
+    dni TEXT NOT NULL UNIQUE,
+    num_soporte TEXT,
+    fecha_nacimiento TEXT,
+    fecha_validez TEXT,
+    lugar_nacimiento TEXT,
+    nacionalidad TEXT,
+    sexo TEXT,
+    telefono TEXT,
+    email TEXT,
+    direccion TEXT,
+    ciudad TEXT,
+    codigo_postal TEXT,
+    notas TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS documentos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    persona_id INTEGER NOT NULL,
+    titulo TEXT NOT NULL,
+    tipo TEXT NOT NULL DEFAULT 'Otro',
+    es_principal_dni INTEGER NOT NULL DEFAULT 0,
+    archivo_url TEXT NOT NULL,
+    nombre_archivo TEXT,
+    mime_type TEXT,
+    crop_x REAL NOT NULL DEFAULT 0,
+    crop_y REAL NOT NULL DEFAULT 0,
+    crop_w REAL NOT NULL DEFAULT 100,
+    crop_h REAL NOT NULL DEFAULT 100,
+    rotacion INTEGER NOT NULL DEFAULT 0,
+    fecha_documento TEXT,
+    notas TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS vehiculos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    persona_id INTEGER,
+    matricula TEXT NOT NULL UNIQUE,
+    marca TEXT NOT NULL,
+    modelo TEXT NOT NULL,
+    anio INTEGER,
+    color TEXT,
+    bastidor TEXT,
+    fecha_itv TEXT,
+    seguro_compania TEXT,
+    estado TEXT NOT NULL DEFAULT 'Activo',
+    notas TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS multas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    persona_id INTEGER NOT NULL,
+    vehiculo_id INTEGER,
+    numero_expediente TEXT NOT NULL,
+    concepto TEXT NOT NULL,
+    importe REAL NOT NULL DEFAULT 0,
+    puntos INTEGER NOT NULL DEFAULT 0,
+    fecha_infraccion TEXT NOT NULL,
+    fecha_limite TEXT,
+    lugar TEXT,
+    estado TEXT NOT NULL DEFAULT 'Pendiente',
+    archivo_url TEXT,
+    nombre_archivo TEXT,
+    mime_type TEXT,
+    notas TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
+    FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
+  );
+`);
+
+function ensureColumn(table: string, column: string, definition: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+// Migraciones seguras para bases existentes
+ensureColumn('personas', 'num_soporte', 'TEXT');
+ensureColumn('personas', 'fecha_validez', 'TEXT');
+ensureColumn('personas', 'lugar_nacimiento', 'TEXT');
+ensureColumn('personas', 'nacionalidad', 'TEXT');
+ensureColumn('personas', 'sexo', 'TEXT');
+ensureColumn('personas', 'codigo_postal', 'TEXT');
+ensureColumn('multas', 'archivo_url', 'TEXT');
+ensureColumn('multas', 'nombre_archivo', 'TEXT');
+ensureColumn('multas', 'mime_type', 'TEXT');
+ensureColumn('documentos', 'pagina_pdf', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('documentos', 'preview_size', "TEXT NOT NULL DEFAULT 'md'");
+
+function seedInitialData() {
+  const countRow = db.prepare('SELECT COUNT(*) AS total FROM personas').get() as { total: number };
+  if (countRow.total > 0) return;
+
+  const insertPersona = db.prepare(`
+    INSERT INTO personas (
+      nombre, apellidos, dni, num_soporte, fecha_nacimiento, fecha_validez,
+      lugar_nacimiento, nacionalidad, sexo, telefono, email, direccion, ciudad, codigo_postal, notas
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const p1 = insertPersona.run(
+    'María Ángela',
+    'Martínez García',
+    '34567891A',
+    'CAN743128',
+    '1988-03-21',
+    '2030-04-15',
+    'Madrid (Madrid)',
+    'Española',
+    'M',
+    '+34 612 840 319',
+    'maria.martinez@correo.es',
+    'C/ Velázquez 48, 3º B',
+    'Madrid',
+    '28001',
+    'Titular principal con documentación digitalizada y flota de dos vehículos.'
+  ).lastInsertRowid;
+
+  const p2 = insertPersona.run(
+    'Carlos Eduardo',
+    'Navarro Ruiz',
+    '48291045K',
+    'BGD912045',
+    '1982-11-09',
+    '2029-09-12',
+    'Zaragoza (Zaragoza)',
+    'Española',
+    'H',
+    '+34 655 193 402',
+    'c.navarro@empresa.es',
+    'Av. Diagonal 312, Pta 2',
+    'Barcelona',
+    '08013',
+    'Conductor habitual de vehículo comercial.'
+  ).lastInsertRowid;
+
+  const p3 = insertPersona.run(
+    'Lucía',
+    'Fernández Soto',
+    '51904322M',
+    'VLC403912',
+    '1993-07-14',
+    '2031-05-10',
+    'Valencia (Valencia)',
+    'Española',
+    'M',
+    '+34 678 441 920',
+    'lucia.fsoto@mail.es',
+    'C/ Colón 19, 1º',
+    'Valencia',
+    '46004',
+    'Documentación fiscal archivada.'
+  ).lastInsertRowid;
+
+  const insertDoc = db.prepare(`
+    INSERT INTO documentos (persona_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, fecha_documento, notas)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  insertDoc.run(
+    p1,
+    'DNI Anverso — Martínez García',
+    'DNI',
+    1,
+    '/src/assets/images/sample_dni_card_1795636851285.jpg',
+    'dni_maria_martinez.jpg',
+    'image/jpeg',
+    15.5,
+    19.0,
+    70.5,
+    63.0,
+    0,
+    '2024-04-15',
+    'Recorte ajustado al documento nacional de identidad.'
+  );
+
+  insertDoc.run(
+    p1,
+    'Declaración de Renta / Tributaria 2023',
+    'Declaración',
+    0,
+    '/src/assets/images/sample_fiscal_doc_1795636852817.jpg',
+    'declaracion_2023.jpg',
+    'image/jpeg',
+    6.0,
+    4.0,
+    88.0,
+    92.0,
+    0,
+    '2024-04-04',
+    'Documento fiscal compulsado con sello oficial.'
+  );
+
+  insertDoc.run(
+    p1,
+    'Permiso de Circulación — 4567 LMN',
+    'Permiso Circulación',
+    0,
+    '/src/assets/images/sample_vehicle_permit_1795636851176.jpg',
+    'permiso_circulacion.jpg',
+    'image/jpeg',
+    8.5,
+    9.0,
+    83.0,
+    81.0,
+    0,
+    '2023-10-15',
+    'Certificado técnico y registro de propiedad.'
+  );
+
+  insertDoc.run(
+    p2,
+    'DNI Anverso — Navarro Ruiz',
+    'DNI',
+    1,
+    '/src/assets/images/sample_dni_card_1795636851285.jpg',
+    'dni_carlos_navarro.jpg',
+    'image/jpeg',
+    15.5,
+    19.0,
+    70.5,
+    63.0,
+    0,
+    '2023-09-12',
+    'Documento identificativo vigente.'
+  );
+
+  insertDoc.run(
+    p3,
+    'Declaración Censal Anual',
+    'Declaración',
+    0,
+    '/src/assets/images/sample_fiscal_doc_1795636852817.jpg',
+    'declaracion_lucia.jpg',
+    'image/jpeg',
+    7.0,
+    4.0,
+    86.0,
+    42.0,
+    0,
+    '2024-05-10',
+    'Recorte superior centrado en resumen de ingresos.'
+  );
+
+  const insertVeh = db.prepare(`
+    INSERT INTO vehiculos (persona_id, matricula, marca, modelo, anio, color, bastidor, fecha_itv, seguro_compania, estado, notas)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const v1 = insertVeh.run(
+    p1,
+    '4567LMN',
+    'Toyota',
+    'Corolla Hybrid',
+    2023,
+    'Blanco Perlado',
+    '1FADP5CU3FL123456',
+    '2027-10-15',
+    'Mapfre Todo Riesgo',
+    'Activo',
+    'Vehículo habitual en Madrid.'
+  ).lastInsertRowid;
+
+  const v2 = insertVeh.run(
+    p1,
+    '8821KTR',
+    'Audi',
+    'A4 Avant',
+    2021,
+    'Negro Mito',
+    'WAUZZZF49MA018442',
+    '2026-06-20',
+    'Allianz',
+    'Activo',
+    'Segundo vehículo asignado.'
+  ).lastInsertRowid;
+
+  const v3 = insertVeh.run(
+    p2,
+    '1930JZP',
+    'Volkswagen',
+    'Transporter T6',
+    2020,
+    'Gris Indio',
+    'WV1ZZZ7HZLH042911',
+    '2026-03-11',
+    'AXA Flotas',
+    'Activo',
+    'Furgoneta de reparto.'
+  ).lastInsertRowid;
+
+  const insertMulta = db.prepare(`
+    INSERT INTO multas (persona_id, vehiculo_id, numero_expediente, concepto, fecha_infraccion, lugar, estado, archivo_url, nombre_archivo, mime_type, notas)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  insertMulta.run(
+    p1,
+    v1,
+    'EXP-2026-08412',
+    'Exceso de velocidad (138 km/h en tramo de 120 km/h)',
+    '2026-10-18',
+    'A-6 km 24, Madrid',
+    'Pendiente',
+    '/src/assets/images/sample_fiscal_doc_1795636852817.jpg',
+    'notificacion_radar_a6.jpg',
+    'image/jpeg',
+    'Notificación recibida y vinculada al Toyota Corolla.'
+  );
+
+  insertMulta.run(
+    p1,
+    v2,
+    'EXP-2026-05190',
+    'Estacionamiento en zona SER sin distintivo habilitante',
+    '2026-08-04',
+    'C/ Serrano 82, Madrid',
+    'Pagada',
+    null,
+    null,
+    null,
+    'Expediente archivado.'
+  );
+
+  insertMulta.run(
+    p2,
+    v3,
+    'EXP-2026-07305',
+    'Acceso no autorizado a Zona de Bajas Emisiones',
+    '2026-09-22',
+    'Ronda Sant Pere, Barcelona',
+    'Recurrida',
+    null,
+    null,
+    null,
+    'Presentado escrito de alegaciones.'
+  );
+}
+
+seedInitialData();
+
+// --- Seguridad: Hashing scrypt + Tokens HMAC en memoria ---
+type UserRole = 'consulta' | 'editor' | 'admin';
+
+interface AuthUser {
+  id: number;
+  username: string;
+  nombre_completo: string;
+  rol: UserRole;
+}
+
+const VALID_ROLES = new Set<UserRole>(['consulta', 'editor', 'admin']);
+const revokedTokens = new Set<string>();
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+function signToken(userId: number): string {
+  const exp = Date.now() + 1000 * 60 * 60 * 24 * 7; // 7 días
+  const jti = crypto.randomBytes(12).toString('hex');
+  const payload = Buffer.from(JSON.stringify({ uid: userId, exp, jti })).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(token: string): { uid: number; exp: number } | null {
+  if (revokedTokens.has(token)) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      uid: number;
+      exp: number;
+    };
+    if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+interface AuthedRequest extends Request {
+  authUser?: AuthUser;
+  authToken?: string;
+}
+
+function getBearer(req: Request): string | null {
+  const auth = req.headers.authorization || '';
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+function requireAuth(allowedRoles: UserRole[] = ['consulta', 'editor', 'admin']) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const token = getBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Debes iniciar sesión para continuar.' });
+      return;
+    }
+    const verified = verifyToken(token);
+    if (!verified) {
+      res.status(401).json({ error: 'Sesión expirada o no válida.' });
+      return;
+    }
+
+    const row = db
+      .prepare('SELECT id, username, nombre_completo, rol, activo FROM usuarios WHERE id = ?')
+      .get(verified.uid) as (AuthUser & { activo: number }) | undefined;
+
+    if (!row || row.activo !== 1) {
+      res.status(401).json({ error: 'Usuario desactivado o inexistente.' });
+      return;
+    }
+
+    if (!allowedRoles.includes(row.rol)) {
+      res.status(400).json({ error: 'Tu usuario solo tiene permisos de consulta o acceso restringido.' });
+      return;
+    }
+
+    req.authUser = {
+      id: row.id,
+      username: row.username,
+      nombre_completo: row.nombre_completo,
+      rol: row.rol,
+    };
+    req.authToken = token;
+    next();
+  };
+}
+
+const ALLOWED_MIMES: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+};
+
+const ALLOWED_TIPOS = new Set([
+  'DNI',
+  'Pasaporte',
+  'Carnet Conducir',
+  'Declaración',
+  'Permiso Circulación',
+  'Seguro',
+  'Contrato',
+  'Multa PDF',
+  'Otro',
+]);
+
+const ALLOWED_ESTADOS_MULTA = new Set(['Pendiente', 'Gestionada', 'Pagada', 'Recurrida']);
+const ALLOWED_ESTADOS_VEHICULO = new Set(['Activo', 'Baja temporal', 'Vendido']);
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const ext = ALLOWED_MIMES[file.mimetype] || 'bin';
+    const token = crypto.randomBytes(8).toString('hex');
+    cb(null, `doc_${Date.now()}_${token}.${ext}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!ALLOWED_MIMES[file.mimetype]) {
+      cb(new Error('Formato no permitido. Usa JPG, PNG, WEBP o PDF.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+function safeDeleteUpload(archivoUrl: string | null | undefined) {
+  if (!archivoUrl || !archivoUrl.startsWith('/uploads/')) return;
+  const filename = archivoUrl.slice('/uploads/'.length);
+  const resolved = path.resolve(UPLOADS_DIR, filename);
+  if (!resolved.startsWith(UPLOADS_DIR + path.sep)) return;
+  if (fs.existsSync(resolved)) {
+    try {
+      fs.unlinkSync(resolved);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '4mb' }));
+
+  app.use('/uploads', express.static(UPLOADS_DIR, { fallthrough: false }));
+
+  // =========================================================================
+  // AUTENTICACIÓN Y GESTIÓN DE CONTRASEÑAS
+  // =========================================================================
+  app.get('/api/auth/status', (_req: Request, res: Response) => {
+    const count = (db.prepare('SELECT COUNT(*) AS c FROM usuarios').get() as { c: number }).c;
+    const hasEnvPasscode = Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim() !== '');
+    res.json({
+      needsSetup: count === 0,
+      hasEnvPasscode,
+    });
+  });
+
+  app.post('/api/auth/setup', (req: Request, res: Response) => {
+    const count = (db.prepare('SELECT COUNT(*) AS c FROM usuarios').get() as { c: number }).c;
+    if (count > 0) {
+      res.status(409).json({ error: 'El administrador inicial ya fue creado. Inicia sesión.' });
+      return;
+    }
+
+    const username = String(req.body?.username || 'admin').trim().toLowerCase();
+    const nombreCompleto = String(req.body?.nombre_completo || 'Administrador').trim();
+    const password = String(req.body?.password || '');
+
+    if (!username || username.length < 3) {
+      res.status(422).json({ error: 'El nombre de usuario debe tener al menos 3 caracteres.' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(422).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+      return;
+    }
+
+    const hash = hashPassword(password);
+    const result = db
+      .prepare('INSERT INTO usuarios (username, nombre_completo, password_hash, rol, activo) VALUES (?, ?, ?, ?, 1)')
+      .run(username, nombreCompleto || 'Administrador', hash, 'admin');
+
+    const userId = Number(result.lastInsertRowid);
+    const user: AuthUser = {
+      id: userId,
+      username,
+      nombre_completo: nombreCompleto || 'Administrador',
+      rol: 'admin',
+    };
+    const token = signToken(userId);
+    res.status(201).json({ token, user });
+  });
+
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (!username || !password) {
+      res.status(422).json({ error: 'Introduce usuario y contraseña.' });
+      return;
+    }
+
+    const envPass = process.env.ADMIN_PASSCODE?.trim();
+    let row = db
+      .prepare('SELECT id, username, nombre_completo, password_hash, rol, activo FROM usuarios WHERE username = ?')
+      .get(username) as (AuthUser & { password_hash: string; activo: number }) | undefined;
+
+    if (!row && envPass && username === 'admin') {
+      const a = Buffer.from(password);
+      const b = Buffer.from(envPass);
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        const count = (db.prepare('SELECT COUNT(*) AS c FROM usuarios').get() as { c: number }).c;
+        if (count === 0) {
+          const hash = hashPassword(password);
+          const result = db
+            .prepare('INSERT INTO usuarios (username, nombre_completo, password_hash, rol, activo) VALUES (?, ?, ?, ?, 1)')
+            .run('admin', 'Administrador', hash, 'admin');
+          row = {
+            id: Number(result.lastInsertRowid),
+            username: 'admin',
+            nombre_completo: 'Administrador',
+            password_hash: hash,
+            rol: 'admin',
+            activo: 1,
+          };
+        }
+      }
+    }
+
+    if (!row || row.activo !== 1) {
+      res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+      return;
+    }
+
+    let valid = verifyPassword(password, row.password_hash);
+    if (!valid && row.rol === 'admin' && envPass) {
+      const a = Buffer.from(password);
+      const b = Buffer.from(envPass);
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        valid = true;
+      }
+    }
+
+    if (!valid) {
+      res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+      return;
+    }
+
+    const token = signToken(row.id);
+    res.json({
+      token,
+      user: {
+        id: row.id,
+        username: row.username,
+        nombre_completo: row.nombre_completo,
+        rol: row.rol,
+      },
+    });
+  });
+
+  app.get('/api/auth/me', requireAuth(), (req: AuthedRequest, res: Response) => {
+    res.json({ user: req.authUser });
+  });
+
+  app.post('/api/auth/change-password', requireAuth(), (req: AuthedRequest, res: Response) => {
+    const current = String(req.body?.current_password || '');
+    const nextPass = String(req.body?.new_password || '');
+
+    if (nextPass.length < 6) {
+      res.status(422).json({ error: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+      return;
+    }
+
+    const row = db
+      .prepare('SELECT password_hash FROM usuarios WHERE id = ?')
+      .get(req.authUser!.id) as { password_hash: string } | undefined;
+
+    if (!row || !verifyPassword(current, row.password_hash)) {
+      res.status(401).json({ error: 'La contraseña actual no es correcta.' });
+      return;
+    }
+
+    const newHash = hashPassword(nextPass);
+    db.prepare("UPDATE usuarios SET password_hash = ?, updated_at = datetime('now') WHERE id = ?").run(
+      newHash,
+      req.authUser!.id
+    );
+    res.json({ updated: true });
+  });
+
+  app.post('/api/auth/logout', requireAuth(), (req: AuthedRequest, res: Response) => {
+    if (req.authToken) {
+      revokedTokens.add(req.authToken);
+    }
+    res.json({ loggedOut: true });
+  });
+
+  // =========================================================================
+  // ADMINISTRACIÓN DE USUARIOS (SOLO ADMIN)
+  // =========================================================================
+  app.get('/api/admin/users', requireAuth(['admin']), (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT id, username, nombre_completo, rol, activo, created_at FROM usuarios ORDER BY id ASC')
+      .all();
+    res.json(rows);
+  });
+
+  app.post('/api/admin/users', requireAuth(['admin']), (req: Request, res: Response) => {
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const nombreCompleto = String(req.body?.nombre_completo || '').trim();
+    const password = String(req.body?.password || '');
+    const rolRaw = String(req.body?.rol || 'consulta') as UserRole;
+    const rol: UserRole = VALID_ROLES.has(rolRaw) ? rolRaw : 'consulta';
+
+    if (!username || username.length < 3 || !nombreCompleto || password.length < 6) {
+      res.status(422).json({
+        error: 'Usuario (mín. 3), nombre completo y contraseña (mín. 6 caracteres) son obligatorios.',
+      });
+      return;
+    }
+
+    try {
+      const hash = hashPassword(password);
+      const result = db
+        .prepare('INSERT INTO usuarios (username, nombre_completo, password_hash, rol, activo) VALUES (?, ?, ?, ?, 1)')
+        .run(username, nombreCompleto, hash, rol);
+
+      const created = db
+        .prepare('SELECT id, username, nombre_completo, rol, activo, created_at FROM usuarios WHERE id = ?')
+        .get(result.lastInsertRowid);
+      res.status(201).json(created);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) {
+        res.status(409).json({ error: 'Ya existe un usuario con ese identificador.' });
+        return;
+      }
+      res.status(500).json({ error: 'Error al crear el usuario.' });
+    }
+  });
+
+  app.put('/api/admin/users/:id', requireAuth(['admin']), (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+
+    const body = req.body || {};
+    if (body.rol !== undefined) {
+      const rol = String(body.rol) as UserRole;
+      if (!VALID_ROLES.has(rol)) {
+        res.status(422).json({ error: 'Rol no válido' });
+        return;
+      }
+      if (id === req.authUser!.id && rol !== 'admin') {
+        res.status(400).json({ error: 'No puedes quitarte el rol de administrador a ti mismo.' });
+        return;
+      }
+      db.prepare("UPDATE usuarios SET rol = ?, updated_at = datetime('now') WHERE id = ?").run(rol, id);
+    }
+
+    if (body.nombre_completo !== undefined) {
+      const nombre = String(body.nombre_completo).trim();
+      if (nombre) {
+        db.prepare("UPDATE usuarios SET nombre_completo = ?, updated_at = datetime('now') WHERE id = ?").run(
+          nombre,
+          id
+        );
+      }
+    }
+
+    if (body.activo !== undefined) {
+      const activo = body.activo ? 1 : 0;
+      if (id === req.authUser!.id && activo === 0) {
+        res.status(400).json({ error: 'No puedes desactivar tu propio usuario.' });
+        return;
+      }
+      db.prepare("UPDATE usuarios SET activo = ?, updated_at = datetime('now') WHERE id = ?").run(activo, id);
+    }
+
+    if (body.password !== undefined && String(body.password) !== '') {
+      const pass = String(body.password);
+      if (pass.length < 6) {
+        res.status(422).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+        return;
+      }
+      db.prepare("UPDATE usuarios SET password_hash = ?, updated_at = datetime('now') WHERE id = ?").run(
+        hashPassword(pass),
+        id
+      );
+    }
+
+    const updated = db
+      .prepare('SELECT id, username, nombre_completo, rol, activo, created_at FROM usuarios WHERE id = ?')
+      .get(id);
+    res.json(updated);
+  });
+
+  app.delete('/api/admin/users/:id', requireAuth(['admin']), (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    if (id === req.authUser!.id) {
+      res.status(400).json({ error: 'No puedes eliminar tu propio usuario administrador.' });
+      return;
+    }
+    db.prepare('DELETE FROM usuarios WHERE id = ?').run(id);
+    res.json({ deleted: true, id });
+  });
+
+  // =========================================================================
+  // ESTADÍSTICAS GENERALES (SIN DEUDA MONETARIA)
+  // =========================================================================
+  app.get('/api/stats', requireAuth(), (_req: Request, res: Response) => {
+    const personasCount = (db.prepare('SELECT COUNT(*) AS c FROM personas').get() as { c: number }).c;
+    const docsCount = (db.prepare('SELECT COUNT(*) AS c FROM documentos').get() as { c: number }).c;
+    const vehiculosCount = (db.prepare('SELECT COUNT(*) AS c FROM vehiculos').get() as { c: number }).c;
+    const multasStats = db
+      .prepare(`
+        SELECT
+          COUNT(*) AS total,
+          COALESCE(SUM(CASE WHEN estado = 'Pendiente' THEN 1 ELSE 0 END), 0) AS pendientes
+        FROM multas
+      `)
+      .get() as { total: number; pendientes: number };
+
+    const recientesMultas = db
+      .prepare(`
+        SELECT m.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni, v.matricula AS vehiculo_matricula
+        FROM multas m
+        INNER JOIN personas p ON p.id = m.persona_id
+        LEFT JOIN vehiculos v ON v.id = m.vehiculo_id
+        ORDER BY m.fecha_infraccion DESC, m.id DESC
+        LIMIT 6
+      `)
+      .all();
+
+    res.json({
+      personas: personasCount,
+      documentos: docsCount,
+      vehiculos: vehiculosCount,
+      multas: multasStats,
+      recientesMultas,
+    });
+  });
+
+  // =========================================================================
+  // PERSONAS CRUD
+  // =========================================================================
+  app.get('/api/personas', requireAuth(), (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    if (q) {
+      const like = `%${q}%`;
+      const rows = db
+        .prepare(`
+          SELECT p.*,
+            (SELECT COUNT(*) FROM documentos d WHERE d.persona_id = p.id) AS total_documentos,
+            (SELECT COUNT(*) FROM vehiculos v WHERE v.persona_id = p.id) AS total_vehiculos,
+            (SELECT COUNT(*) FROM multas m WHERE m.persona_id = p.id) AS total_multas,
+            (SELECT d.archivo_url FROM documentos d WHERE d.persona_id = p.id AND (d.es_principal_dni = 1 OR d.tipo = 'DNI') ORDER BY d.es_principal_dni DESC, d.id ASC LIMIT 1) AS dni_preview_url
+          FROM personas p
+          WHERE p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ? OR p.num_soporte LIKE ? OR p.telefono LIKE ? OR p.email LIKE ? OR p.ciudad LIKE ?
+          ORDER BY p.apellidos ASC, p.nombre ASC
+        `)
+        .all(like, like, like, like, like, like, like);
+      res.json(rows);
+      return;
+    }
+
+    const rows = db
+      .prepare(`
+        SELECT p.*,
+          (SELECT COUNT(*) FROM documentos d WHERE d.persona_id = p.id) AS total_documentos,
+          (SELECT COUNT(*) FROM vehiculos v WHERE v.persona_id = p.id) AS total_vehiculos,
+          (SELECT COUNT(*) FROM multas m WHERE m.persona_id = p.id) AS total_multas,
+          (SELECT d.archivo_url FROM documentos d WHERE d.persona_id = p.id AND (d.es_principal_dni = 1 OR d.tipo = 'DNI') ORDER BY d.es_principal_dni DESC, d.id ASC LIMIT 1) AS dni_preview_url
+        FROM personas p
+        ORDER BY p.apellidos ASC, p.nombre ASC
+      `)
+      .all();
+    res.json(rows);
+  });
+
+  app.get('/api/personas/:id', requireAuth(), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const persona = db.prepare('SELECT * FROM personas WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!persona) {
+      res.status(404).json({ error: 'Persona no encontrada' });
+      return;
+    }
+
+    const documentos = db
+      .prepare('SELECT * FROM documentos WHERE persona_id = ? ORDER BY es_principal_dni DESC, id DESC')
+      .all(id);
+
+    const vehiculos = db.prepare('SELECT * FROM vehiculos WHERE persona_id = ? ORDER BY id DESC').all(id);
+
+    const multas = db
+      .prepare(`
+        SELECT m.*, v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
+        FROM multas m
+        LEFT JOIN vehiculos v ON v.id = m.vehiculo_id
+        WHERE m.persona_id = ?
+        ORDER BY m.fecha_infraccion DESC, m.id DESC
+      `)
+      .all(id);
+
+    res.json({ ...persona, documentos, vehiculos, multas });
+  });
+
+  app.post('/api/personas', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const body = req.body || {};
+    const nombre = String(body.nombre || '').trim();
+    const apellidos = String(body.apellidos || '').trim();
+    const dni = String(body.dni || '').trim().toUpperCase();
+
+    if (!nombre || !apellidos || !dni) {
+      res.status(422).json({ error: 'Nombre, apellidos y número de DNI son obligatorios.' });
+      return;
+    }
+
+    try {
+      const result = db
+        .prepare(`
+          INSERT INTO personas (
+            nombre, apellidos, dni, num_soporte, fecha_nacimiento, fecha_validez,
+            lugar_nacimiento, nacionalidad, sexo, telefono, email, direccion, ciudad, codigo_postal, notas
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          nombre,
+          apellidos,
+          dni,
+          String(body.num_soporte || '').trim().toUpperCase(),
+          body.fecha_nacimiento ? String(body.fecha_nacimiento) : null,
+          body.fecha_validez ? String(body.fecha_validez) : null,
+          String(body.lugar_nacimiento || '').trim(),
+          String(body.nacionalidad || '').trim(),
+          String(body.sexo || '').trim(),
+          String(body.telefono || '').trim(),
+          String(body.email || '').trim(),
+          String(body.direccion || '').trim(),
+          String(body.ciudad || '').trim(),
+          String(body.codigo_postal || '').trim(),
+          String(body.notas || '').trim()
+        );
+      const created = db.prepare('SELECT * FROM personas WHERE id = ?').get(result.lastInsertRowid);
+      res.status(201).json(created);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) {
+        res.status(409).json({ error: 'Ya existe una persona registrada con ese DNI.' });
+        return;
+      }
+      res.status(500).json({ error: 'Error al guardar la persona.' });
+    }
+  });
+
+  app.put('/api/personas/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const body = req.body || {};
+    const nombre = String(body.nombre || '').trim();
+    const apellidos = String(body.apellidos || '').trim();
+    const dni = String(body.dni || '').trim().toUpperCase();
+
+    if (!nombre || !apellidos || !dni) {
+      res.status(422).json({ error: 'Nombre, apellidos y número de DNI son obligatorios.' });
+      return;
+    }
+
+    try {
+      db.prepare(`
+        UPDATE personas
+        SET nombre = ?, apellidos = ?, dni = ?, num_soporte = ?, fecha_nacimiento = ?, fecha_validez = ?,
+            lugar_nacimiento = ?, nacionalidad = ?, sexo = ?, telefono = ?, email = ?, direccion = ?,
+            ciudad = ?, codigo_postal = ?, notas = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(
+        nombre,
+        apellidos,
+        dni,
+        String(body.num_soporte || '').trim().toUpperCase(),
+        body.fecha_nacimiento ? String(body.fecha_nacimiento) : null,
+        body.fecha_validez ? String(body.fecha_validez) : null,
+        String(body.lugar_nacimiento || '').trim(),
+        String(body.nacionalidad || '').trim(),
+        String(body.sexo || '').trim(),
+        String(body.telefono || '').trim(),
+        String(body.email || '').trim(),
+        String(body.direccion || '').trim(),
+        String(body.ciudad || '').trim(),
+        String(body.codigo_postal || '').trim(),
+        String(body.notas || '').trim(),
+        id
+      );
+      const updated = db.prepare('SELECT * FROM personas WHERE id = ?').get(id);
+      res.json(updated);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) {
+        res.status(409).json({ error: 'Ya existe otra persona con ese DNI.' });
+        return;
+      }
+      res.status(500).json({ error: 'Error al actualizar la persona.' });
+    }
+  });
+
+  app.delete('/api/personas/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const docs = db.prepare('SELECT archivo_url FROM documentos WHERE persona_id = ?').all(id) as Array<{
+      archivo_url: string;
+    }>;
+    for (const d of docs) safeDeleteUpload(d.archivo_url);
+
+    const multaDocs = db.prepare('SELECT archivo_url FROM multas WHERE persona_id = ?').all(id) as Array<{
+      archivo_url: string | null;
+    }>;
+    for (const m of multaDocs) safeDeleteUpload(m.archivo_url);
+
+    db.prepare('DELETE FROM personas WHERE id = ?').run(id);
+    res.json({ deleted: true, id });
+  });
+
+  // =========================================================================
+  // DOCUMENTOS CRUD + SUBIDA + RECORTE
+  // =========================================================================
+  app.get('/api/documentos', requireAuth(), (req: Request, res: Response) => {
+    const personaId = Number(req.query.persona_id || 0);
+    const tipo = String(req.query.tipo || '').trim();
+    const q = String(req.query.q || '').trim();
+
+    let sql = `
+      SELECT d.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni
+      FROM documentos d
+      INNER JOIN personas p ON p.id = d.persona_id
+      WHERE 1=1
+    `;
+    const params: Array<string | number> = [];
+
+    if (personaId > 0) {
+      sql += ' AND d.persona_id = ?';
+      params.push(personaId);
+    }
+    if (tipo && ALLOWED_TIPOS.has(tipo)) {
+      sql += ' AND d.tipo = ?';
+      params.push(tipo);
+    }
+    if (q) {
+      sql += ' AND (d.titulo LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ?)';
+      const like = `%${q}%`;
+      params.push(like, like, like, like);
+    }
+
+    sql += ' ORDER BY d.es_principal_dni DESC, d.id DESC';
+    res.json(db.prepare(sql).all(...params));
+  });
+
+  app.post(
+    '/api/documentos',
+    requireAuth(['editor', 'admin']),
+    upload.single('archivo'),
+    (req: Request, res: Response) => {
+      const body = req.body || {};
+      const personaId = Number(body.persona_id || 0);
+      const titulo = String(body.titulo || '').trim();
+      const tipoRaw = String(body.tipo || 'Otro').trim();
+      const tipo = ALLOWED_TIPOS.has(tipoRaw) ? tipoRaw : 'Otro';
+      const esPrincipal =
+        body.es_principal_dni === '1' || body.es_principal_dni === 'true' || body.es_principal_dni === true ? 1 : 0;
+
+      if (!Number.isInteger(personaId) || personaId <= 0 || !titulo) {
+        if (req.file) safeDeleteUpload('/uploads/' + req.file.filename);
+        res.status(422).json({ error: 'Persona y título del documento son obligatorios.' });
+        return;
+      }
+
+      if (!req.file) {
+        res.status(422).json({ error: 'Debes adjuntar un archivo de imagen o PDF.' });
+        return;
+      }
+
+      const personaExists = db.prepare('SELECT id FROM personas WHERE id = ?').get(personaId);
+      if (!personaExists) {
+        safeDeleteUpload('/uploads/' + req.file.filename);
+        res.status(404).json({ error: 'La persona seleccionada no existe.' });
+        return;
+      }
+
+      if (esPrincipal === 1) {
+        db.prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?').run(personaId);
+      }
+
+      const cropX = Math.max(0, Math.min(95, Number(body.crop_x ?? 0) || 0));
+      const cropY = Math.max(0, Math.min(95, Number(body.crop_y ?? 0) || 0));
+      const cropW = Math.max(5, Math.min(100, Number(body.crop_w ?? 100) || 100));
+      const cropH = Math.max(5, Math.min(100, Number(body.crop_h ?? 100) || 100));
+      const previewSize = String(body.preview_size || (tipo === 'Pasaporte' ? 'passport' : tipo === 'DNI' ? 'card' : 'md')).slice(0, 16);
+
+      const archivoUrl = `/uploads/${req.file.filename}`;
+      const result = db
+        .prepare(`
+          INSERT INTO documentos (persona_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          personaId,
+          titulo,
+          tipo,
+          esPrincipal,
+          archivoUrl,
+          req.file.originalname,
+          req.file.mimetype,
+          cropX,
+          cropY,
+          cropW,
+          cropH,
+          0,
+          1,
+          previewSize,
+          body.fecha_documento ? String(body.fecha_documento) : null,
+          String(body.notas || '').trim()
+        );
+
+      const created = db.prepare('SELECT * FROM documentos WHERE id = ?').get(result.lastInsertRowid);
+      res.status(201).json(created);
+    }
+  );
+
+  app.patch('/api/documentos/:id/crop', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const body = req.body || {};
+    const cx = Math.max(0, Math.min(98, Number(body.crop_x ?? 0)));
+    const cy = Math.max(0, Math.min(98, Number(body.crop_y ?? 0)));
+    const cw = Math.max(2, Math.min(100 - cx, Number(body.crop_w ?? 100)));
+    const ch = Math.max(2, Math.min(100 - cy, Number(body.crop_h ?? 100)));
+    const rotacion = (((Number(body.rotacion ?? 0) || 0) % 360) + 360) % 360;
+    const paginaPdf = Math.max(1, Number(body.pagina_pdf ?? 1) || 1);
+    const previewSize = String(body.preview_size || 'md').slice(0, 16);
+
+    db.prepare(
+      'UPDATE documentos SET crop_x = ?, crop_y = ?, crop_w = ?, crop_h = ?, rotacion = ?, pagina_pdf = ?, preview_size = ? WHERE id = ?'
+    ).run(cx, cy, cw, ch, rotacion, paginaPdf, previewSize, id);
+
+    const updated = db.prepare('SELECT * FROM documentos WHERE id = ?').get(id);
+    res.json(updated);
+  });
+
+  app.put('/api/documentos/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const body = req.body || {};
+    const titulo = String(body.titulo || '').trim();
+    const tipo = ALLOWED_TIPOS.has(String(body.tipo || '')) ? String(body.tipo) : 'Otro';
+    const esPrincipal = body.es_principal_dni ? 1 : 0;
+
+    if (!titulo) {
+      res.status(422).json({ error: 'El título es obligatorio.' });
+      return;
+    }
+
+    const current = db.prepare('SELECT persona_id FROM documentos WHERE id = ?').get(id) as
+      | { persona_id: number }
+      | undefined;
+    if (!current) {
+      res.status(404).json({ error: 'Documento no encontrado.' });
+      return;
+    }
+
+    if (esPrincipal === 1) {
+      db.prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?').run(current.persona_id);
+    }
+
+    db.prepare(
+      'UPDATE documentos SET titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, notas = ? WHERE id = ?'
+    ).run(
+      titulo,
+      tipo,
+      esPrincipal,
+      body.fecha_documento ? String(body.fecha_documento) : null,
+      String(body.notas || '').trim(),
+      id
+    );
+
+    const updated = db.prepare('SELECT * FROM documentos WHERE id = ?').get(id);
+    res.json(updated);
+  });
+
+  app.delete('/api/documentos/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const doc = db.prepare('SELECT archivo_url FROM documentos WHERE id = ?').get(id) as
+      | { archivo_url: string }
+      | undefined;
+    if (doc) safeDeleteUpload(doc.archivo_url);
+    db.prepare('DELETE FROM documentos WHERE id = ?').run(id);
+    res.json({ deleted: true, id });
+  });
+
+  // =========================================================================
+  // VEHÍCULOS CRUD
+  // =========================================================================
+  app.get('/api/vehiculos', requireAuth(), (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    let sql = `
+      SELECT v.*,
+        p.nombre || ' ' || p.apellidos AS persona_nombre,
+        p.dni AS persona_dni,
+        (SELECT COUNT(*) FROM multas m WHERE m.vehiculo_id = v.id) AS total_multas
+      FROM vehiculos v
+      LEFT JOIN personas p ON p.id = v.persona_id
+      WHERE 1=1
+    `;
+    const params: Array<string> = [];
+    if (q) {
+      const like = `%${q}%`;
+      sql +=
+        ' AND (v.matricula LIKE ? OR v.marca LIKE ? OR v.modelo LIKE ? OR v.bastidor LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ?)';
+      params.push(like, like, like, like, like, like);
+    }
+    sql += ' ORDER BY v.matricula ASC';
+    res.json(db.prepare(sql).all(...params));
+  });
+
+  app.post('/api/vehiculos', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const body = req.body || {};
+    const matricula = String(body.matricula || '').trim().toUpperCase();
+    const marca = String(body.marca || '').trim();
+    const modelo = String(body.modelo || '').trim();
+
+    if (!matricula || !marca || !modelo) {
+      res.status(422).json({ error: 'Matrícula, marca y modelo son obligatorios.' });
+      return;
+    }
+
+    const personaId = body.persona_id ? Number(body.persona_id) : null;
+    const estado = ALLOWED_ESTADOS_VEHICULO.has(String(body.estado || '')) ? String(body.estado) : 'Activo';
+
+    try {
+      const result = db
+        .prepare(`
+          INSERT INTO vehiculos (persona_id, matricula, marca, modelo, anio, color, bastidor, fecha_itv, seguro_compania, estado, notas)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          personaId,
+          matricula,
+          marca,
+          modelo,
+          body.anio ? Number(body.anio) : null,
+          String(body.color || '').trim(),
+          String(body.bastidor || '').trim().toUpperCase(),
+          body.fecha_itv ? String(body.fecha_itv) : null,
+          String(body.seguro_compania || '').trim(),
+          estado,
+          String(body.notas || '').trim()
+        );
+      const created = db.prepare('SELECT * FROM vehiculos WHERE id = ?').get(result.lastInsertRowid);
+      res.status(201).json(created);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) {
+        res.status(409).json({ error: 'Ya existe un vehículo con esa matrícula.' });
+        return;
+      }
+      res.status(500).json({ error: 'Error al registrar el vehículo.' });
+    }
+  });
+
+  app.put('/api/vehiculos/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const body = req.body || {};
+    const matricula = String(body.matricula || '').trim().toUpperCase();
+    const marca = String(body.marca || '').trim();
+    const modelo = String(body.modelo || '').trim();
+
+    if (!matricula || !marca || !modelo) {
+      res.status(422).json({ error: 'Matrícula, marca y modelo son obligatorios.' });
+      return;
+    }
+
+    const personaId = body.persona_id ? Number(body.persona_id) : null;
+    const estado = ALLOWED_ESTADOS_VEHICULO.has(String(body.estado || '')) ? String(body.estado) : 'Activo';
+
+    try {
+      db.prepare(`
+        UPDATE vehiculos
+        SET persona_id = ?, matricula = ?, marca = ?, modelo = ?, anio = ?, color = ?, bastidor = ?, fecha_itv = ?, seguro_compania = ?, estado = ?, notas = ?
+        WHERE id = ?
+      `).run(
+        personaId,
+        matricula,
+        marca,
+        modelo,
+        body.anio ? Number(body.anio) : null,
+        String(body.color || '').trim(),
+        String(body.bastidor || '').trim().toUpperCase(),
+        body.fecha_itv ? String(body.fecha_itv) : null,
+        String(body.seguro_compania || '').trim(),
+        estado,
+        String(body.notas || '').trim(),
+        id
+      );
+      const updated = db.prepare('SELECT * FROM vehiculos WHERE id = ?').get(id);
+      res.json(updated);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) {
+        res.status(409).json({ error: 'Ya existe otro vehículo con esa matrícula.' });
+        return;
+      }
+      res.status(500).json({ error: 'Error al actualizar el vehículo.' });
+    }
+  });
+
+  app.delete('/api/vehiculos/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    db.prepare('DELETE FROM vehiculos WHERE id = ?').run(id);
+    res.json({ deleted: true, id });
+  });
+
+  // =========================================================================
+  // MULTAS CRUD + SUBIDA DE DOCUMENTO ASOCIADO (SIN DEUDA)
+  // =========================================================================
+  app.get('/api/multas', requireAuth(), (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    const estado = String(req.query.estado || '').trim();
+
+    let sql = `
+      SELECT m.*,
+        p.nombre || ' ' || p.apellidos AS persona_nombre,
+        p.dni AS persona_dni,
+        v.matricula AS vehiculo_matricula,
+        v.marca AS vehiculo_marca,
+        v.modelo AS vehiculo_modelo
+      FROM multas m
+      INNER JOIN personas p ON p.id = m.persona_id
+      LEFT JOIN vehiculos v ON v.id = m.vehiculo_id
+      WHERE 1=1
+    `;
+    const params: Array<string> = [];
+
+    if (estado && ALLOWED_ESTADOS_MULTA.has(estado)) {
+      sql += ' AND m.estado = ?';
+      params.push(estado);
+    }
+    if (q) {
+      const like = `%${q}%`;
+      sql +=
+        ' AND (m.numero_expediente LIKE ? OR m.concepto LIKE ? OR m.lugar LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ? OR v.matricula LIKE ?)';
+      params.push(like, like, like, like, like, like);
+    }
+
+    sql += ' ORDER BY m.fecha_infraccion DESC, m.id DESC';
+    res.json(db.prepare(sql).all(...params));
+  });
+
+  app.post(
+    '/api/multas',
+    requireAuth(['editor', 'admin']),
+    upload.single('archivo'),
+    (req: Request, res: Response) => {
+      const body = req.body || {};
+      const personaId = Number(body.persona_id || 0);
+      const numero = String(body.numero_expediente || '').trim().toUpperCase();
+      const concepto = String(body.concepto || '').trim();
+      const fechaInf = String(body.fecha_infraccion || '').trim();
+
+      if (!Number.isInteger(personaId) || personaId <= 0 || !numero || !concepto || !fechaInf) {
+        if (req.file) safeDeleteUpload('/uploads/' + req.file.filename);
+        res.status(422).json({ error: 'Persona, expediente, concepto y fecha son obligatorios.' });
+        return;
+      }
+
+      const vehiculoId = body.vehiculo_id ? Number(body.vehiculo_id) : null;
+      const estado = ALLOWED_ESTADOS_MULTA.has(String(body.estado || '')) ? String(body.estado) : 'Pendiente';
+      const archivoUrl = req.file ? `/uploads/${req.file.filename}` : null;
+
+      const result = db
+        .prepare(`
+          INSERT INTO multas (persona_id, vehiculo_id, numero_expediente, concepto, fecha_infraccion, lugar, estado, archivo_url, nombre_archivo, mime_type, notas)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          personaId,
+          vehiculoId,
+          numero,
+          concepto,
+          fechaInf,
+          String(body.lugar || '').trim(),
+          estado,
+          archivoUrl,
+          req.file ? req.file.originalname : null,
+          req.file ? req.file.mimetype : null,
+          String(body.notas || '').trim()
+        );
+
+      const created = db.prepare('SELECT * FROM multas WHERE id = ?').get(result.lastInsertRowid);
+      res.status(201).json(created);
+    }
+  );
+
+  app.put(
+    '/api/multas/:id',
+    requireAuth(['editor', 'admin']),
+    upload.single('archivo'),
+    (req: Request, res: Response) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        if (req.file) safeDeleteUpload('/uploads/' + req.file.filename);
+        res.status(400).json({ error: 'ID inválido' });
+        return;
+      }
+      const body = req.body || {};
+      const personaId = Number(body.persona_id || 0);
+      const numero = String(body.numero_expediente || '').trim().toUpperCase();
+      const concepto = String(body.concepto || '').trim();
+      const fechaInf = String(body.fecha_infraccion || '').trim();
+
+      if (!Number.isInteger(personaId) || personaId <= 0 || !numero || !concepto || !fechaInf) {
+        if (req.file) safeDeleteUpload('/uploads/' + req.file.filename);
+        res.status(422).json({ error: 'Campos obligatorios incompletos.' });
+        return;
+      }
+
+      const existing = db.prepare('SELECT archivo_url, nombre_archivo, mime_type FROM multas WHERE id = ?').get(id) as
+        | { archivo_url: string | null; nombre_archivo: string | null; mime_type: string | null }
+        | undefined;
+      if (!existing) {
+        if (req.file) safeDeleteUpload('/uploads/' + req.file.filename);
+        res.status(404).json({ error: 'Multa no encontrada.' });
+        return;
+      }
+
+      let archivoUrl = existing.archivo_url;
+      let nombreArchivo = existing.nombre_archivo;
+      let mimeType = existing.mime_type;
+
+      if (req.file) {
+        safeDeleteUpload(existing.archivo_url);
+        archivoUrl = `/uploads/${req.file.filename}`;
+        nombreArchivo = req.file.originalname;
+        mimeType = req.file.mimetype;
+      }
+
+      const vehiculoId = body.vehiculo_id ? Number(body.vehiculo_id) : null;
+      const estado = ALLOWED_ESTADOS_MULTA.has(String(body.estado || '')) ? String(body.estado) : 'Pendiente';
+
+      db.prepare(`
+        UPDATE multas
+        SET persona_id = ?, vehiculo_id = ?, numero_expediente = ?, concepto = ?, fecha_infraccion = ?, lugar = ?, estado = ?, archivo_url = ?, nombre_archivo = ?, mime_type = ?, notas = ?
+        WHERE id = ?
+      `).run(
+        personaId,
+        vehiculoId,
+        numero,
+        concepto,
+        fechaInf,
+        String(body.lugar || '').trim(),
+        estado,
+        archivoUrl,
+        nombreArchivo,
+        mimeType,
+        String(body.notas || '').trim(),
+        id
+      );
+
+      const updated = db.prepare('SELECT * FROM multas WHERE id = ?').get(id);
+      res.json(updated);
+    }
+  );
+
+  app.patch('/api/multas/:id/estado', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    const estado = String(req.body?.estado || '');
+    if (!Number.isInteger(id) || id <= 0 || !ALLOWED_ESTADOS_MULTA.has(estado)) {
+      res.status(400).json({ error: 'Estado o ID inválido' });
+      return;
+    }
+    db.prepare('UPDATE multas SET estado = ? WHERE id = ?').run(estado, id);
+    const updated = db.prepare('SELECT * FROM multas WHERE id = ?').get(id);
+    res.json(updated);
+  });
+
+  app.delete('/api/multas/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const row = db.prepare('SELECT archivo_url FROM multas WHERE id = ?').get(id) as
+      | { archivo_url: string | null }
+      | undefined;
+    if (row) safeDeleteUpload(row.archivo_url);
+    db.prepare('DELETE FROM multas WHERE id = ?').run(id);
+    res.json({ deleted: true, id });
+  });
+
+  // =========================================================================
+  // UBUNTU SERVER PHP KIT (SOLO ADMIN)
+  // =========================================================================
+  const kitFiles = [
+    'install.sh',
+    'schema.sql',
+    '.htaccess',
+    'config/db.php',
+    'api/auth.php',
+    'api/usuarios.php',
+    'api/personas.php',
+    'api/documentos.php',
+    'api/vehiculos.php',
+    'api/multas.php',
+    'index.php',
+  ];
+
+  app.get('/api/ubuntu-kit', requireAuth(['admin']), (_req: Request, res: Response) => {
+    const files = kitFiles.map((rel) => {
+      const full = path.resolve(UBUNTU_KIT_DIR, rel);
+      const content = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
+      return { path: rel, content };
+    });
+    res.json({ files });
+  });
+
+  app.get('/api/ubuntu-kit/bundle', requireAuth(['admin']), (_req: Request, res: Response) => {
+    const lines: string[] = [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      '',
+      '# Paquete autodesplegable para Ubuntu Server (PHP + MariaDB + Apache2)',
+      'WORK_DIR="/tmp/crimsondb_setup_$$"',
+      'mkdir -p "${WORK_DIR}/config" "${WORK_DIR}/api"',
+      'trap \'rm -rf "${WORK_DIR}"\' EXIT',
+      '',
+    ];
+
+    for (const rel of kitFiles) {
+      const full = path.resolve(UBUNTU_KIT_DIR, rel);
+      if (!fs.existsSync(full)) continue;
+      const content = fs.readFileSync(full, 'utf8');
+      const marker = 'CRIMSON_EOF_' + crypto.randomBytes(6).toString('hex').toUpperCase();
+      lines.push(`cat <<'${marker}' > "\${WORK_DIR}/${rel}"`);
+      lines.push(content.replace(/\r\n/g, '\n'));
+      lines.push(marker);
+      lines.push('');
+    }
+
+    lines.push('chmod +x "${WORK_DIR}/install.sh"');
+    lines.push('bash "${WORK_DIR}/install.sh"');
+
+    res.setHeader('Content-Type', 'application/x-sh; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="instalar_expediente_ubuntu.sh"');
+    res.send(lines.join('\n'));
+  });
+
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const msg = err instanceof Error ? err.message : 'Error interno del servidor';
+    res.status(400).json({ error: msg });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(ROOT_DIR, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`CrimsonDB escuchando en http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

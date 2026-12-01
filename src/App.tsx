@@ -1,0 +1,1320 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Car,
+  CheckCircle2,
+  Database,
+  Download,
+  Edit3,
+  Expand,
+  FileText,
+  FolderOpen,
+  KeyRound,
+  LayoutDashboard,
+  LogOut,
+  Plus,
+  ReceiptText,
+  Search,
+  Shield,
+  Trash2,
+  Upload,
+  Users,
+} from 'lucide-react';
+import { AdminView } from './components/AdminView';
+import { DocCardPreview } from './components/DocCardPreview';
+import { DocumentLightboxModal } from './components/DocumentLightboxModal';
+import { LoginView } from './components/LoginView';
+import {
+  ChangePasswordModal,
+  DocumentoUploadModal,
+  MultaModal,
+  PersonaModal,
+  VehiculoModal,
+} from './components/Modals';
+import { PersonaDetailView } from './components/PersonaDetailView';
+import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api';
+import { downloadCsv, getExpirationStatus } from './lib/utils';
+import type {
+  AuthUser,
+  DashboardStats,
+  Documento,
+  EstadoMulta,
+  Multa,
+  Persona,
+  PersonaDetalle,
+  TipoDocumento,
+  Vehiculo,
+} from './types';
+
+type NavTab = 'resumen' | 'personas' | 'documentos' | 'vehiculos' | 'multas' | 'admin';
+
+const DOC_FILTERS: Array<'Todos' | TipoDocumento> = [
+  'Todos',
+  'DNI',
+  'Pasaporte',
+  'Carnet Conducir',
+  'Declaración',
+  'Permiso Circulación',
+  'Seguro',
+  'Contrato',
+  'Multa PDF',
+  'Otro',
+];
+
+const MULTA_FILTERS: Array<'Todas' | EstadoMulta> = [
+  'Todas',
+  'Pendiente',
+  'Gestionada',
+  'Pagada',
+  'Recurrida',
+];
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+
+  const [tab, setTab] = useState<NavTab>('personas');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [personas, setPersonas] = useState<Persona[]>([]);
+  const [selectedPersona, setSelectedPersona] = useState<PersonaDetalle | null>(null);
+  const [documentos, setDocumentos] = useState<Documento[]>([]);
+  const [docFilter, setDocFilter] = useState<'Todos' | TipoDocumento>('Todos');
+  const [vehiculos, setVehiculos] = useState<Vehiculo[]>([]);
+  const [multas, setMultas] = useState<Multa[]>([]);
+  const [multaFilter, setMultaFilter] = useState<'Todas' | EstadoMulta>('Todas');
+
+  // Modales globales
+  const [personaModal, setPersonaModal] = useState<{ open: boolean; item?: Persona | null }>({
+    open: false,
+  });
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [vehiculoModal, setVehiculoModal] = useState<{ open: boolean; item?: Vehiculo | null }>({
+    open: false,
+  });
+  const [multaModal, setMultaModal] = useState<{ open: boolean; item?: Multa | null }>({
+    open: false,
+  });
+  const [changePassOpen, setChangePassOpen] = useState(false);
+  const [lightboxDoc, setLightboxDoc] = useState<Documento | null>(null);
+
+  const [confirmDelete, setConfirmDelete] = useState<{
+    label: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore network error on logout
+    }
+    setAuthToken(null);
+    setCurrentUser(null);
+    setSelectedPersona(null);
+    setTab('personas');
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthToken(null);
+      setCurrentUser(null);
+      setSelectedPersona(null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  const checkAuthStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/status');
+      const data = await res.json();
+      setNeedsSetup(Boolean(data.needsSetup));
+    } finally {
+      setAuthReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  const loadAll = useCallback(async () => {
+    if (!currentUser) return;
+    setLoading(true);
+    try {
+      const [statsRes, perRes, docRes, vehRes, mulRes] = await Promise.all([
+        apiFetch('/api/stats').then((r) => r.json()),
+        apiFetch(`/api/personas?q=${encodeURIComponent(search)}`).then((r) => r.json()),
+        apiFetch(
+          `/api/documentos?q=${encodeURIComponent(search)}${
+            docFilter !== 'Todos' ? `&tipo=${encodeURIComponent(docFilter)}` : ''
+          }`
+        ).then((r) => r.json()),
+        apiFetch(`/api/vehiculos?q=${encodeURIComponent(search)}`).then((r) => r.json()),
+        apiFetch(
+          `/api/multas?q=${encodeURIComponent(search)}${
+            multaFilter !== 'Todas' ? `&estado=${encodeURIComponent(multaFilter)}` : ''
+          }`
+        ).then((r) => r.json()),
+      ]);
+
+      setStats(statsRes);
+      setPersonas(Array.isArray(perRes) ? perRes : []);
+      setDocumentos(Array.isArray(docRes) ? docRes : []);
+      setVehiculos(Array.isArray(vehRes) ? vehRes : []);
+      setMultas(Array.isArray(mulRes) ? mulRes : []);
+
+      if (selectedPersona) {
+        const detailRes = await apiFetch(`/api/personas/${selectedPersona.id}`);
+        if (detailRes.ok) {
+          setSelectedPersona(await detailRes.json());
+        } else {
+          setSelectedPersona(null);
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [currentUser, search, docFilter, multaFilter, selectedPersona?.id]);
+
+  useEffect(() => {
+    if (currentUser) {
+      loadAll();
+    }
+  }, [currentUser, loadAll]);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#09090B] flex items-center justify-center text-sm text-zinc-400">
+        Iniciando sistema...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginView
+        needsSetup={needsSetup}
+        onAuthenticated={(token, user) => {
+          setAuthToken(token);
+          setNeedsSetup(false);
+          setCurrentUser(user);
+        }}
+      />
+    );
+  }
+
+  const canEdit = currentUser.rol === 'editor' || currentUser.rol === 'admin';
+  const isAdmin = currentUser.rol === 'admin';
+
+  const openPersonaDetail = async (id: number) => {
+    const res = await apiFetch(`/api/personas/${id}`);
+    if (res.ok) {
+      const detail: PersonaDetalle = await res.json();
+      setSelectedPersona(detail);
+      setTab('personas');
+    }
+  };
+
+  const requestDeletePersona = (p: Persona) => {
+    setConfirmDelete({
+      label: `¿Eliminar a ${p.nombre} ${p.apellidos} (${p.dni}) y todos sus documentos y multas asociados?`,
+      onConfirm: async () => {
+        await apiFetch(`/api/personas/${p.id}`, { method: 'DELETE' });
+        if (selectedPersona?.id === p.id) setSelectedPersona(null);
+        await loadAll();
+      },
+    });
+  };
+
+  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
+    { id: 'resumen', label: 'Resumen General', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'personas', label: 'Personas y DNI', icon: <Users className="w-4 h-4" /> },
+    { id: 'documentos', label: 'Documentos', icon: <FolderOpen className="w-4 h-4" /> },
+    { id: 'vehiculos', label: 'Vehículos', icon: <Car className="w-4 h-4" /> },
+    { id: 'multas', label: 'Multas', icon: <ReceiptText className="w-4 h-4" /> },
+  ];
+
+  if (isAdmin) {
+    navItems.push({ id: 'admin', label: 'Administración', icon: <Shield className="w-4 h-4" /> });
+  }
+
+  const roleBadgeText =
+    currentUser.rol === 'admin'
+      ? 'Administrador'
+      : currentUser.rol === 'editor'
+        ? 'Editor'
+        : 'Solo consulta';
+
+  return (
+    <div className="min-h-screen bg-[#09090B] text-zinc-100 flex flex-col lg:flex-row">
+      {/* Barra lateral */}
+      <aside className="lg:w-64 shrink-0 bg-[#0D0D11] border-b lg:border-b-0 lg:border-r border-white/[0.08] flex flex-col">
+        <div className="px-5 py-5 border-b border-white/[0.06] flex items-center gap-3">
+          <div className="w-8 h-8 rounded-lg bg-red-600 flex items-center justify-center shrink-0">
+            <Database className="w-4 h-4 text-white" />
+          </div>
+          <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
+            CrimsonDB
+          </span>
+        </div>
+
+        <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
+          {navItems.map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setTab(item.id);
+                  if (item.id !== 'personas') setSelectedPersona(null);
+                }}
+                className={`flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-red-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Cuenta del usuario actual + cambiar contraseña + cerrar sesión */}
+        <div className="mt-auto p-4 border-t border-white/[0.06] space-y-3">
+          <div>
+            <div className="text-xs font-medium text-white truncate">{currentUser.nombre_completo}</div>
+            <div className="text-xs text-zinc-400 mt-0.5 flex items-center gap-1.5">
+              <span className="font-mono">{currentUser.username}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-red-400">{roleBadgeText}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setChangePassOpen(true)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 bg-[#09090B] hover:bg-white/5 text-xs text-zinc-300 transition-colors whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5" /> Contraseña
+            </button>
+            <button
+              onClick={handleLogout}
+              title="Cerrar sesión"
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/10 bg-[#09090B] hover:border-red-500/40 hover:text-red-400 text-xs text-zinc-400 transition-colors whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Salir
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Área principal */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="px-6 py-4 border-b border-white/[0.08] bg-[#0B0B0E] flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-sm text-zinc-400">
+            <span className="text-zinc-200 font-medium">Expedientes</span>
+            <span aria-hidden="true">/</span>
+            <span className="text-red-400 font-medium">
+              {selectedPersona
+                ? `${selectedPersona.nombre} ${selectedPersona.apellidos}`
+                : navItems.find((n) => n.id === tab)?.label}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 flex-1 sm:flex-initial justify-end">
+            {tab !== 'admin' && !selectedPersona && (
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar DNI, soporte, matrícula..."
+                  className="w-full bg-[#121216] border border-white/10 rounded-lg pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-red-500"
+                />
+              </div>
+            )}
+
+            {canEdit && tab === 'personas' && !selectedPersona && (
+              <button
+                onClick={() => setPersonaModal({ open: true, item: null })}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" /> Nueva Persona
+              </button>
+            )}
+            {canEdit && tab === 'documentos' && (
+              <button
+                onClick={() => setUploadModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-4 h-4" /> Subir Documento
+              </button>
+            )}
+            {canEdit && tab === 'vehiculos' && (
+              <button
+                onClick={() => setVehiculoModal({ open: true, item: null })}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" /> Nuevo Vehículo
+              </button>
+            )}
+            {canEdit && tab === 'multas' && (
+              <button
+                onClick={() => setMultaModal({ open: true, item: null })}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-4 h-4" /> Subir Multa
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {loading && personas.length === 0 ? (
+            <div className="space-y-4">
+              <div className="h-10 w-64 rounded-lg bg-white/[0.04] animate-pulse" />
+              <div className="h-64 w-full rounded-xl bg-white/[0.04] animate-pulse" />
+            </div>
+          ) : tab === 'admin' && isAdmin ? (
+            <AdminView currentUser={currentUser} />
+          ) : tab === 'personas' && selectedPersona ? (
+            <PersonaDetailView
+              persona={selectedPersona}
+              allPersonas={personas}
+              allVehiculos={vehiculos}
+              canEdit={canEdit}
+              onBack={() => setSelectedPersona(null)}
+              onRefresh={loadAll}
+              onDeletePersona={async (id) => {
+                const target = personas.find((p) => p.id === id) || selectedPersona;
+                requestDeletePersona(target);
+              }}
+            />
+          ) : tab === 'resumen' ? (
+            <div className="space-y-8">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight">
+                    Resumen del Archivo Integral
+                  </h1>
+                  <p className="text-sm text-zinc-400 mt-1">
+                    Control de personas, documentación digitalizada, vehículos asignados y multas vinculadas.
+                  </p>
+                </div>
+                {canEdit && (
+                  <button
+                    onClick={() => setPersonaModal({ open: true, item: null })}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-4 h-4" /> Registrar Persona
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <button
+                  onClick={() => {
+                    setSelectedPersona(null);
+                    setTab('personas');
+                  }}
+                  className="text-left bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl p-5 transition-colors"
+                >
+                  <div className="text-xs text-zinc-400">Personas registradas</div>
+                  <div className="text-3xl font-semibold font-mono tabular-nums text-white mt-2">
+                    {stats?.personas ?? personas.length}
+                  </div>
+                  <div className="text-xs text-zinc-500 mt-1">Fichas completas de DNI</div>
+                </button>
+
+                <button
+                  onClick={() => setTab('documentos')}
+                  className="text-left bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl p-5 transition-colors"
+                >
+                  <div className="text-xs text-zinc-400">Documentos archivados</div>
+                  <div className="text-3xl font-semibold font-mono tabular-nums text-white mt-2">
+                    {stats?.documentos ?? documentos.length}
+                  </div>
+                  <div className="text-xs text-zinc-500 mt-1">DNI, declaraciones y permisos</div>
+                </button>
+
+                <button
+                  onClick={() => setTab('vehiculos')}
+                  className="text-left bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl p-5 transition-colors"
+                >
+                  <div className="text-xs text-zinc-400">Vehículos asignados</div>
+                  <div className="text-3xl font-semibold font-mono tabular-nums text-white mt-2">
+                    {stats?.vehiculos ?? vehiculos.length}
+                  </div>
+                  <div className="text-xs text-zinc-500 mt-1">Flota con matrícula e ITV</div>
+                </button>
+
+                <button
+                  onClick={() => setTab('multas')}
+                  className="text-left bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl p-5 transition-colors"
+                >
+                  <div className="text-xs text-zinc-400">Multas registradas</div>
+                  <div className="text-3xl font-semibold font-mono tabular-nums text-red-400 mt-2">
+                    {stats?.multas?.total ?? multas.length}
+                  </div>
+                  <div className="text-xs text-zinc-500 mt-1 font-mono tabular-nums">
+                    {stats?.multas?.pendientes ?? 0} pendientes de gestionar
+                  </div>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-7 bg-[#121216] border border-white/[0.08] rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-white/[0.06] flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white">Fichas de Personas</h2>
+                    <button
+                      onClick={() => setTab('personas')}
+                      className="text-xs text-red-400 hover:text-red-300"
+                    >
+                      Ver todas
+                    </button>
+                  </div>
+                  <div className="divide-y divide-white/[0.06]">
+                    {personas.slice(0, 5).map((p) => (
+                      <div
+                        key={p.id}
+                        onClick={() => openPersonaDetail(p.id)}
+                        className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-white/[0.02] cursor-pointer transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-white truncate">
+                            {p.nombre} {p.apellidos}
+                          </div>
+                          <div className="text-xs text-zinc-400 mt-0.5 font-mono tabular-nums">
+                            {p.dni}
+                            {p.num_soporte ? ` · Sop. ${p.num_soporte}` : ''}
+                            {` · ${p.total_documentos ?? 0} docs · ${p.total_vehiculos ?? 0} veh`}
+                          </div>
+                        </div>
+                        <span className="text-xs font-medium text-red-400 whitespace-nowrap shrink-0">
+                          Abrir ficha →
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-5 bg-[#121216] border border-white/[0.08] rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-white/[0.06] flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white">Multas Recientes</h2>
+                    <button
+                      onClick={() => setTab('multas')}
+                      className="text-xs text-red-400 hover:text-red-300"
+                    >
+                      Ver todas
+                    </button>
+                  </div>
+                  <div className="divide-y divide-white/[0.06]">
+                    {(stats?.recientesMultas || multas.slice(0, 5)).map((m) => (
+                      <div key={m.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-white truncate">{m.concepto}</div>
+                          <div className="text-xs text-zinc-400 mt-0.5 truncate">
+                            {m.persona_nombre}
+                            {m.vehiculo_matricula ? ` · ${m.vehiculo_matricula}` : ''}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-mono tabular-nums text-xs text-zinc-300">
+                            {m.fecha_infraccion}
+                          </div>
+                          <div
+                            className={`text-xs ${
+                              m.estado === 'Pagada' || m.estado === 'Gestionada'
+                                ? 'text-emerald-400'
+                                : m.estado === 'Recurrida'
+                                  ? 'text-amber-400'
+                                  : 'text-red-400'
+                            }`}
+                          >
+                            {m.estado}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Avisos de caducidad próxima o vencida (DNI / ITV) */}
+              {(() => {
+                const dniAlerts = personas
+                  .map((p) => ({ p, exp: getExpirationStatus(p.fecha_validez) }))
+                  .filter((item) => item.exp.status === 'expired' || item.exp.status === 'soon');
+                const itvAlerts = vehiculos
+                  .map((v) => ({ v, exp: getExpirationStatus(v.fecha_itv) }))
+                  .filter((item) => item.exp.status === 'expired' || item.exp.status === 'soon');
+
+                if (dniAlerts.length === 0 && itvAlerts.length === 0) return null;
+
+                return (
+                  <div className="bg-[#121216] border border-amber-500/25 rounded-xl p-5 space-y-3">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                      <AlertTriangle className="w-4 h-4 text-amber-400" />
+                      Avisos de vencimiento (DNI / ITV)
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                      {dniAlerts.map(({ p, exp }) => (
+                        <button
+                          key={`dni-${p.id}`}
+                          onClick={() => openPersonaDetail(p.id)}
+                          className="text-left px-3.5 py-2.5 rounded-lg bg-[#09090B] border border-white/10 hover:border-red-500/40 flex items-center justify-between gap-2"
+                        >
+                          <span className="text-zinc-200 truncate">
+                            DNI · {p.nombre} {p.apellidos}
+                          </span>
+                          <span
+                            className={`font-mono shrink-0 ${
+                              exp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {exp.label}
+                          </span>
+                        </button>
+                      ))}
+                      {itvAlerts.map(({ v, exp }) => (
+                        <button
+                          key={`itv-${v.id}`}
+                          onClick={() => (v.persona_id ? openPersonaDetail(v.persona_id) : setTab('vehiculos'))}
+                          className="text-left px-3.5 py-2.5 rounded-lg bg-[#09090B] border border-white/10 hover:border-red-500/40 flex items-center justify-between gap-2"
+                        >
+                          <span className="text-zinc-200 truncate">
+                            ITV · <span className="font-mono">{v.matricula}</span> ({v.marca} {v.modelo})
+                          </span>
+                          <span
+                            className={`font-mono shrink-0 ${
+                              exp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {exp.label}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          ) : tab === 'personas' ? (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-semibold text-white tracking-tight">
+                    Directorio de Personas
+                  </h1>
+                  <p className="text-sm text-zinc-400 mt-1">
+                    Haz clic en cualquier persona para ver todos sus datos de DNI, foto lateral con recorte, documentos, vehículos y multas.
+                  </p>
+                </div>
+                {personas.length > 0 && (
+                  <button
+                    onClick={() =>
+                      downloadCsv(
+                        'personas_crimsondb.csv',
+                        ['Nombre', 'Apellidos', 'DNI', 'Soporte', 'Nacimiento', 'Validez DNI', 'Teléfono', 'Email', 'Ciudad'],
+                        personas.map((p) => [
+                          p.nombre,
+                          p.apellidos,
+                          p.dni,
+                          p.num_soporte,
+                          p.fecha_nacimiento,
+                          p.fecha_validez,
+                          p.telefono,
+                          p.email,
+                          p.ciudad,
+                        ])
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/10 bg-[#121216] hover:bg-white/5 text-xs text-zinc-300 whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Exportar CSV
+                  </button>
+                )}
+              </div>
+
+              <div className="bg-[#121216] border border-white/[0.08] rounded-xl overflow-hidden">
+                {personas.length === 0 ? (
+                  <div className="p-12 text-center">
+                    <Users className="w-8 h-8 text-zinc-600 mx-auto mb-3" />
+                    <p className="text-sm text-zinc-300">No se encontraron personas</p>
+                    {canEdit && (
+                      <button
+                        onClick={() => setPersonaModal({ open: true, item: null })}
+                        className="mt-4 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white"
+                      >
+                        Registrar Primera Persona
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-[#0D0D11] text-xs text-zinc-400 border-b border-white/[0.08]">
+                        <tr>
+                          <th className="px-5 py-3.5 font-medium">Titular</th>
+                          <th className="px-5 py-3.5 font-medium">DNI / Soporte</th>
+                          <th className="px-5 py-3.5 font-medium">Nacimiento / Validez</th>
+                          <th className="px-5 py-3.5 font-medium">Contacto</th>
+                          <th className="px-5 py-3.5 font-medium">Registros</th>
+                          <th className="px-5 py-3.5 font-medium text-right">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.06]">
+                        {personas.map((p) => (
+                          <tr
+                            key={p.id}
+                            onClick={() => openPersonaDetail(p.id)}
+                            className="hover:bg-white/[0.03] cursor-pointer transition-colors"
+                          >
+                            <td className="px-5 py-3.5">
+                              <div className="font-medium text-white">
+                                {p.apellidos}, {p.nombre}
+                              </div>
+                              {p.lugar_nacimiento && (
+                                <div className="text-xs text-zinc-500">{p.lugar_nacimiento}</div>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 font-mono tabular-nums">
+                              <div className="text-red-400 font-medium">{p.dni}</div>
+                              {p.num_soporte && (
+                                <div className="text-xs text-zinc-500">Sop: {p.num_soporte}</div>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-zinc-300">
+                              <div>Nac: {p.fecha_nacimiento || '—'}</div>
+                              {(() => {
+                                const exp = getExpirationStatus(p.fecha_validez);
+                                return (
+                                  <div
+                                    className={
+                                      exp.status === 'expired'
+                                        ? 'text-red-400'
+                                        : exp.status === 'soon'
+                                          ? 'text-amber-400'
+                                          : 'text-zinc-500'
+                                    }
+                                  >
+                                    Val: {p.fecha_validez || '—'}
+                                    {exp.status === 'expired' || exp.status === 'soon'
+                                      ? ` (${exp.label})`
+                                      : ''}
+                                  </div>
+                                );
+                              })()}
+                            </td>
+                            <td className="px-5 py-3.5 text-xs text-zinc-300">
+                              <div className="font-mono tabular-nums">{p.telefono || '—'}</div>
+                              <div className="text-zinc-500">{p.email || ''}</div>
+                            </td>
+                            <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-zinc-300">
+                              {p.total_documentos ?? 0} docs · {p.total_vehiculos ?? 0} veh ·{' '}
+                              {p.total_multas ?? 0} multas
+                            </td>
+                            <td
+                              className="px-5 py-3.5 text-right"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  onClick={() => openPersonaDetail(p.id)}
+                                  className="px-2.5 py-1.5 rounded-md text-xs text-red-400 hover:bg-red-950/30 font-medium whitespace-nowrap"
+                                >
+                                  Ver Ficha
+                                </button>
+                                {canEdit && (
+                                  <>
+                                    <button
+                                      onClick={() => setPersonaModal({ open: true, item: p })}
+                                      title="Editar"
+                                      className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      onClick={() => requestDeletePersona(p)}
+                                      title="Eliminar"
+                                      className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-red-950/30"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : tab === 'documentos' ? (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-semibold text-white tracking-tight">
+                    Archivo Global de Documentos
+                  </h1>
+                  <p className="text-sm text-zinc-400 mt-1">
+                    Haz clic en cualquier pasaporte, DNI o PDF para previsualizarlo sin bordes blancos y elegir el tamaño.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#121216] border border-white/[0.08]">
+                  {DOC_FILTERS.map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => setDocFilter(f)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        docFilter === f
+                          ? 'bg-red-600 text-white'
+                          : 'text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {documentos.length === 0 ? (
+                <div className="bg-[#121216] border border-white/[0.08] rounded-xl p-12 text-center">
+                  <FileText className="w-8 h-8 text-zinc-600 mx-auto mb-3" />
+                  <p className="text-sm text-zinc-300">No hay documentos para este filtro</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {documentos.map((doc) => (
+                    <div
+                      key={doc.id}
+                      onClick={() => setLightboxDoc(doc)}
+                      className="group bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl overflow-hidden cursor-pointer transition-colors flex flex-col"
+                    >
+                      <div className="relative h-48 bg-[#09090B] overflow-hidden border-b border-white/[0.06]">
+                        <DocCardPreview doc={doc} />
+                        <div className="absolute bottom-2 right-2 px-2 py-1 rounded bg-black/75 border border-white/15 text-xs text-zinc-200 opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center gap-1">
+                          <Expand className="w-3 h-3 text-red-400" /> Previsualizar
+                        </div>
+                      </div>
+                      <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                        <div>
+                          <div className="text-xs text-red-400 font-medium">
+                            {doc.tipo}
+                            {doc.es_principal_dni === 1 ? ' · Principal' : ''}
+                          </div>
+                          <h3 className="text-sm font-semibold text-white mt-1 line-clamp-1">
+                            {doc.titulo}
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openPersonaDetail(doc.persona_id);
+                            }}
+                            className="text-xs text-zinc-400 hover:text-red-400 mt-1 text-left transition-colors"
+                          >
+                            {doc.persona_nombre} · <span className="font-mono">{doc.persona_dni}</span>
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-xs text-zinc-500">
+                          <span className="font-mono tabular-nums">
+                            {doc.fecha_documento || 'Sin fecha'}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openPersonaDetail(doc.persona_id);
+                              }}
+                              className="text-zinc-300 hover:text-white"
+                            >
+                              Ver ficha
+                            </button>
+                            {canEdit && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDelete({
+                                    label: `¿Eliminar el documento "${doc.titulo}"?`,
+                                    onConfirm: async () => {
+                                      await apiFetch(`/api/documentos/${doc.id}`, { method: 'DELETE' });
+                                      await loadAll();
+                                    },
+                                  });
+                                }}
+                                className="text-zinc-400 hover:text-red-400"
+                              >
+                                Eliminar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : tab === 'vehiculos' ? (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-semibold text-white tracking-tight">
+                    Vehículos Asignados
+                  </h1>
+                  <p className="text-sm text-zinc-400 mt-1">
+                    Control de matrículas, propietarios asignados, fechas de ITV, aseguradoras y bastidor.
+                  </p>
+                </div>
+                {vehiculos.length > 0 && (
+                  <button
+                    onClick={() =>
+                      downloadCsv(
+                        'vehiculos_crimsondb.csv',
+                        ['Matrícula', 'Marca', 'Modelo', 'Año', 'Titular', 'DNI Titular', 'ITV', 'Seguro', 'Bastidor', 'Estado'],
+                        vehiculos.map((v) => [
+                          v.matricula,
+                          v.marca,
+                          v.modelo,
+                          v.anio,
+                          v.persona_nombre,
+                          v.persona_dni,
+                          v.fecha_itv,
+                          v.seguro_compania,
+                          v.bastidor,
+                          v.estado,
+                        ])
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/10 bg-[#121216] hover:bg-white/5 text-xs text-zinc-300 whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Exportar CSV
+                  </button>
+                )}
+              </div>
+
+              <div className="bg-[#121216] border border-white/[0.08] rounded-xl overflow-hidden">
+                {vehiculos.length === 0 ? (
+                  <div className="p-12 text-center">
+                    <Car className="w-8 h-8 text-zinc-600 mx-auto mb-3" />
+                    <p className="text-sm text-zinc-300">No hay vehículos registrados</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-[#0D0D11] text-xs text-zinc-400 border-b border-white/[0.08]">
+                        <tr>
+                          <th className="px-5 py-3.5 font-medium">Matrícula</th>
+                          <th className="px-5 py-3.5 font-medium">Vehículo</th>
+                          <th className="px-5 py-3.5 font-medium">Titular Asignado</th>
+                          <th className="px-5 py-3.5 font-medium">ITV / Seguro</th>
+                          <th className="px-5 py-3.5 font-medium">Estado</th>
+                          {canEdit && <th className="px-5 py-3.5 font-medium text-right">Acciones</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.06]">
+                        {vehiculos.map((v) => (
+                          <tr key={v.id} className="hover:bg-white/[0.02]">
+                            <td className="px-5 py-3.5 font-mono tabular-nums font-semibold text-red-400">
+                              {v.matricula}
+                            </td>
+                            <td className="px-5 py-3.5">
+                              <div className="font-medium text-white">
+                                {v.marca} {v.modelo}
+                              </div>
+                              <div className="text-xs text-zinc-500 font-mono">
+                                {[v.anio, v.color, v.bastidor].filter(Boolean).join(' · ') || '—'}
+                              </div>
+                            </td>
+                            <td className="px-5 py-3.5">
+                              {v.persona_id ? (
+                                <button
+                                  onClick={() => openPersonaDetail(v.persona_id!)}
+                                  className="text-left hover:text-red-400 transition-colors"
+                                >
+                                  <div className="text-sm text-zinc-200">{v.persona_nombre}</div>
+                                  <div className="text-xs font-mono text-zinc-500">{v.persona_dni}</div>
+                                </button>
+                              ) : (
+                                <span className="text-xs text-zinc-500">Sin asignar</span>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 text-xs text-zinc-300">
+                              {(() => {
+                                const itvExp = getExpirationStatus(v.fecha_itv);
+                                return (
+                                  <div
+                                    className={`font-mono tabular-nums ${
+                                      itvExp.status === 'expired'
+                                        ? 'text-red-400'
+                                        : itvExp.status === 'soon'
+                                          ? 'text-amber-400'
+                                          : ''
+                                    }`}
+                                  >
+                                    ITV: {v.fecha_itv || '—'}
+                                    {itvExp.status === 'expired' || itvExp.status === 'soon'
+                                      ? ` (${itvExp.label})`
+                                      : ''}
+                                  </div>
+                                );
+                              })()}
+                              <div className="text-zinc-500">{v.seguro_compania || 'Sin seguro'}</div>
+                            </td>
+                            <td className="px-5 py-3.5 text-xs">
+                              <span
+                                className={
+                                  v.estado === 'Activo'
+                                    ? 'text-emerald-400 font-medium'
+                                    : v.estado === 'Baja temporal'
+                                      ? 'text-amber-400 font-medium'
+                                      : 'text-zinc-400'
+                                }
+                              >
+                                {v.estado}
+                              </span>
+                            </td>
+                            {canEdit && (
+                              <td className="px-5 py-3.5 text-right">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    onClick={() => setVehiculoModal({ open: true, item: v })}
+                                    className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      setConfirmDelete({
+                                        label: `¿Eliminar el vehículo ${v.matricula} (${v.marca} ${v.modelo})?`,
+                                        onConfirm: async () => {
+                                          await apiFetch(`/api/vehiculos/${v.id}`, { method: 'DELETE' });
+                                          await loadAll();
+                                        },
+                                      })
+                                    }
+                                    className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-red-950/30"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-semibold text-white tracking-tight">
+                    Archivo de Multas
+                  </h1>
+                  <p className="text-sm text-zinc-400 mt-1">
+                    Sube el documento o foto de cada multa y relaciónala directamente con una persona y un vehículo.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {multas.length > 0 && (
+                    <button
+                      onClick={() =>
+                        downloadCsv(
+                          'multas_crimsondb.csv',
+                          ['Expediente', 'Concepto', 'Persona', 'DNI', 'Matrícula', 'Fecha', 'Lugar', 'Estado'],
+                          multas.map((m) => [
+                            m.numero_expediente,
+                            m.concepto,
+                            m.persona_nombre,
+                            m.persona_dni,
+                            m.vehiculo_matricula,
+                            m.fecha_infraccion,
+                            m.lugar,
+                            m.estado,
+                          ])
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#121216] hover:bg-white/5 text-xs text-zinc-300 whitespace-nowrap shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" /> CSV
+                    </button>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#121216] border border-white/[0.08]">
+                    {MULTA_FILTERS.map((f) => (
+                      <button
+                        key={f}
+                        onClick={() => setMultaFilter(f)}
+                        className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          multaFilter === f
+                            ? 'bg-red-600 text-white'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-[#121216] border border-white/[0.08] rounded-xl overflow-hidden">
+                {multas.length === 0 ? (
+                  <div className="p-12 text-center">
+                    <ReceiptText className="w-8 h-8 text-zinc-600 mx-auto mb-3" />
+                    <p className="text-sm text-zinc-300">No hay multas registradas</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-[#0D0D11] text-xs text-zinc-400 border-b border-white/[0.08]">
+                        <tr>
+                          <th className="px-5 py-3.5 font-medium">Expediente</th>
+                          <th className="px-5 py-3.5 font-medium">Concepto</th>
+                          <th className="px-5 py-3.5 font-medium">Persona y Vehículo</th>
+                          <th className="px-5 py-3.5 font-medium">Fecha</th>
+                          <th className="px-5 py-3.5 font-medium">Documento</th>
+                          <th className="px-5 py-3.5 font-medium">Estado</th>
+                          {canEdit && <th className="px-5 py-3.5 font-medium text-right">Acciones</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.06]">
+                        {multas.map((m) => (
+                          <tr key={m.id} className="hover:bg-white/[0.02]">
+                            <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-zinc-300">
+                              {m.numero_expediente}
+                            </td>
+                            <td className="px-5 py-3.5">
+                              <div className="font-medium text-white max-w-xs truncate">
+                                {m.concepto}
+                              </div>
+                              {m.lugar && <div className="text-xs text-zinc-500">{m.lugar}</div>}
+                            </td>
+                            <td className="px-5 py-3.5">
+                              <button
+                                onClick={() => openPersonaDetail(m.persona_id)}
+                                className="text-left hover:text-red-400 transition-colors"
+                              >
+                                <div className="text-xs font-medium text-zinc-200">
+                                  {m.persona_nombre}
+                                </div>
+                                <div className="text-xs font-mono text-zinc-500">
+                                  {m.vehiculo_matricula
+                                    ? `${m.vehiculo_matricula}${m.vehiculo_marca ? ` · ${m.vehiculo_marca}` : ''}`
+                                    : 'Sin vehículo'}
+                                </div>
+                              </button>
+                            </td>
+                            <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-zinc-300">
+                              {m.fecha_infraccion}
+                            </td>
+                            <td className="px-5 py-3.5 text-xs">
+                              {m.archivo_url ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxDoc({
+                                      id: -m.id,
+                                      persona_id: m.persona_id,
+                                      titulo: `Multa ${m.numero_expediente} — ${m.concepto}`,
+                                      tipo: 'Multa PDF',
+                                      es_principal_dni: 0,
+                                      archivo_url: m.archivo_url!,
+                                      nombre_archivo: m.nombre_archivo,
+                                      mime_type: m.mime_type,
+                                      crop_x: 0,
+                                      crop_y: 0,
+                                      crop_w: 100,
+                                      crop_h: 100,
+                                      rotacion: 0,
+                                      preview_size: 'lg',
+                                      fecha_documento: m.fecha_infraccion,
+                                      notas: m.notas,
+                                      persona_nombre: m.persona_nombre,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-red-400 hover:text-red-300 whitespace-nowrap"
+                                >
+                                  <Expand className="w-3.5 h-3.5" />
+                                  Ver archivo
+                                </button>
+                              ) : (
+                                <span className="text-zinc-500">Sin adjunto</span>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 text-xs">
+                              <span
+                                className={`font-medium ${
+                                  m.estado === 'Pagada' || m.estado === 'Gestionada'
+                                    ? 'text-emerald-400'
+                                    : m.estado === 'Recurrida'
+                                      ? 'text-amber-400'
+                                      : 'text-red-400'
+                                }`}
+                              >
+                                {m.estado}
+                              </span>
+                            </td>
+                            {canEdit && (
+                              <td className="px-5 py-3.5 text-right">
+                                <div className="inline-flex items-center gap-1">
+                                  {m.estado === 'Pendiente' && (
+                                    <button
+                                      onClick={async () => {
+                                        await apiFetch(`/api/multas/${m.id}/estado`, {
+                                          method: 'PATCH',
+                                          headers: { 'Content-Type': 'application/json' },
+                                          body: JSON.stringify({ estado: 'Gestionada' }),
+                                        });
+                                        await loadAll();
+                                      }}
+                                      title="Marcar como gestionada"
+                                      className="p-1.5 rounded-md text-emerald-400 hover:bg-emerald-950/30"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => setMultaModal({ open: true, item: m })}
+                                    className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      setConfirmDelete({
+                                        label: `¿Eliminar la multa ${m.numero_expediente}?`,
+                                        onConfirm: async () => {
+                                          await apiFetch(`/api/multas/${m.id}`, { method: 'DELETE' });
+                                          await loadAll();
+                                        },
+                                      })
+                                    }
+                                    className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-red-950/30"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {canEdit && personaModal.open && (
+        <PersonaModal
+          initial={personaModal.item}
+          onClose={() => setPersonaModal({ open: false })}
+          onSaved={loadAll}
+        />
+      )}
+
+      {canEdit && uploadModalOpen && (
+        <DocumentoUploadModal
+          personas={personas}
+          onClose={() => setUploadModalOpen(false)}
+          onUploaded={loadAll}
+        />
+      )}
+
+      {canEdit && vehiculoModal.open && (
+        <VehiculoModal
+          personas={personas}
+          initial={vehiculoModal.item}
+          onClose={() => setVehiculoModal({ open: false })}
+          onSaved={loadAll}
+        />
+      )}
+
+      {canEdit && multaModal.open && (
+        <MultaModal
+          personas={personas}
+          vehiculos={vehiculos}
+          initial={multaModal.item}
+          onClose={() => setMultaModal({ open: false })}
+          onSaved={loadAll}
+        />
+      )}
+
+      {changePassOpen && <ChangePasswordModal onClose={() => setChangePassOpen(false)} />}
+
+      {lightboxDoc && (
+        <DocumentLightboxModal
+          documento={lightboxDoc}
+          allDocs={lightboxDoc.id > 0 ? documentos : undefined}
+          canEdit={canEdit}
+          onClose={() => setLightboxDoc(null)}
+          onSelectDoc={(next) => setLightboxDoc(next)}
+          onOpenPersona={(pid) => openPersonaDetail(pid)}
+          onOpenCrop={(doc) => openPersonaDetail(doc.persona_id)}
+          onSaveCropAndSize={async (docId, payload) => {
+            await apiFetch(`/api/documentos/${docId}/crop`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            await loadAll();
+          }}
+        />
+      )}
+
+      {confirmDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setConfirmDelete(null)}
+        >
+          <div
+            className="w-full max-w-md bg-[#121216] border border-red-500/30 rounded-xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-semibold text-white">Confirmar eliminación</h3>
+            <p className="text-sm text-zinc-300 leading-relaxed">{confirmDelete.label}</p>
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                onClick={() => setConfirmDelete(null)}
+                className="px-4 py-2 rounded-lg border border-white/10 text-xs font-medium text-zinc-300 hover:bg-white/5"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={async () => {
+                  const fn = confirmDelete.onConfirm;
+                  setConfirmDelete(null);
+                  await fn();
+                }}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white"
+              >
+                Sí, eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

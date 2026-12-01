@@ -1,0 +1,6 @@
+{
+  "name": "CrimsonDB — Gestión de Expedientes",
+  "description": "Base de datos integral de personas, documentos con recorte interactivo de DNI, vehículos asignados, multas y despliegue PHP para Ubuntu Server.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
