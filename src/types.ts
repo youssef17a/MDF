@@ -4,6 +4,7 @@ export type TipoDocumento =
   | 'Carnet Conducir'
   | 'Declaración'
   | 'Permiso Circulación'
+  | 'ITV / Ficha Técnica'
   | 'Seguro'
   | 'Contrato'
   | 'Multa PDF'
@@ -52,7 +53,8 @@ export interface Persona {
 
 export interface Documento {
   id: number;
-  persona_id: number;
+  persona_id: number | null;
+  vehiculo_id?: number | null;
   titulo: string;
   tipo: TipoDocumento;
   es_principal_dni: number;
@@ -69,8 +71,11 @@ export interface Documento {
   fecha_documento: string | null;
   notas: string;
   created_at?: string;
-  persona_nombre?: string;
-  persona_dni?: string;
+  persona_nombre?: string | null;
+  persona_dni?: string | null;
+  vehiculo_matricula?: string | null;
+  vehiculo_marca?: string | null;
+  vehiculo_modelo?: string | null;
 }
 
 export interface Vehiculo {
@@ -90,6 +95,7 @@ export interface Vehiculo {
   persona_nombre?: string | null;
   persona_dni?: string | null;
   total_multas?: number;
+  total_documentos?: number;
 }
 
 export interface Multa {

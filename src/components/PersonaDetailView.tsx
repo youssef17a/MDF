@@ -35,6 +35,7 @@ import {
   PersonaModal,
   VehiculoModal,
 } from './Modals';
+import { VehiculoDocumentsModal } from './VehiculoDocumentsModal';
 
 interface Props {
   persona: PersonaDetalle;
@@ -70,6 +71,8 @@ export function PersonaDetailView({
 
   const [editingPersona, setEditingPersona] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [uploadVehiculoId, setUploadVehiculoId] = useState<number | undefined>(undefined);
+  const [docsVehiculo, setDocsVehiculo] = useState<Vehiculo | null>(null);
   const [editingDoc, setEditingDoc] = useState<Documento | null>(null);
   const [vehiculoModal, setVehiculoModal] = useState<{ open: boolean; item?: Vehiculo | null }>({
     open: false,
@@ -329,7 +332,10 @@ export function PersonaDetailView({
 
             {canEdit && activeSubTab === 'documentos' && (
               <button
-                onClick={() => setUploadingDoc(true)}
+                onClick={() => {
+                  setUploadVehiculoId(undefined);
+                  setUploadingDoc(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" /> Subir Documento
@@ -386,6 +392,12 @@ export function PersonaDetailView({
                         </div>
                         <div className="text-xs text-zinc-400 mt-1 flex flex-wrap items-center gap-x-2">
                           <span>{doc.tipo}</span>
+                          {doc.vehiculo_matricula && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono text-zinc-300">{doc.vehiculo_matricula}</span>
+                            </>
+                          )}
                           {doc.es_principal_dni === 1 && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -506,22 +518,44 @@ export function PersonaDetailView({
                         </div>
                       </div>
 
-                      {canEdit && (
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            onClick={() => setVehiculoModal({ open: true, item: v })}
-                            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteVehiculo(v.id)}
-                            className="p-2 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-950/30"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setDocsVehiculo(v)}
+                          title="Ver y subir documentos del vehículo"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 bg-[#09090B] hover:border-red-500/40 text-xs text-zinc-200 transition-colors"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-red-400" />
+                          <span>Docs ({v.total_documentos ?? 0})</span>
+                        </button>
+                        {canEdit && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUploadVehiculoId(v.id);
+                                setUploadingDoc(true);
+                              }}
+                              title="Subir documento al vehículo"
+                              className="p-2 rounded-lg text-zinc-300 hover:text-red-400 hover:bg-red-950/30"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => setVehiculoModal({ open: true, item: v })}
+                              className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteVehiculo(v.id)}
+                              className="p-2 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-950/30"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   );
                 })
@@ -643,7 +677,10 @@ export function PersonaDetailView({
             startEditSignal={startEditSignal}
             onSelectDoc={(id) => setSelectedDocId(id)}
             onSaveCrop={handleSaveCrop}
-            onUploadClick={() => setUploadingDoc(true)}
+            onUploadClick={() => {
+              setUploadVehiculoId(undefined);
+              setUploadingDoc(true);
+            }}
             onOpenLightbox={(doc) => setLightboxDoc(doc)}
           />
         </div>
@@ -678,8 +715,13 @@ export function PersonaDetailView({
       {canEdit && uploadingDoc && (
         <DocumentoUploadModal
           personas={allPersonas}
+          vehiculos={allVehiculos}
           defaultPersonaId={persona.id}
-          onClose={() => setUploadingDoc(false)}
+          defaultVehiculoId={uploadVehiculoId}
+          onClose={() => {
+            setUploadingDoc(false);
+            setUploadVehiculoId(undefined);
+          }}
           onUploaded={async (newDocId) => {
             await onRefresh();
             if (newDocId) setSelectedDocId(newDocId);
@@ -688,9 +730,21 @@ export function PersonaDetailView({
         />
       )}
 
+      {docsVehiculo && (
+        <VehiculoDocumentsModal
+          vehiculo={docsVehiculo}
+          personas={allPersonas}
+          vehiculos={allVehiculos}
+          canEdit={canEdit}
+          onClose={() => setDocsVehiculo(null)}
+          onUpdated={onRefresh}
+        />
+      )}
+
       {canEdit && editingDoc && (
         <DocumentoEditModal
           doc={editingDoc}
+          vehiculos={allVehiculos}
           onClose={() => setEditingDoc(null)}
           onSaved={onRefresh}
         />

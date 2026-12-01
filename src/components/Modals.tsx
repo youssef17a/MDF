@@ -19,6 +19,7 @@ const TIPOS_DOC: TipoDocumento[] = [
   'Carnet Conducir',
   'Declaración',
   'Permiso Circulación',
+  'ITV / Ficha Técnica',
   'Seguro',
   'Contrato',
   'Multa PDF',
@@ -309,21 +310,32 @@ export function PersonaModal({
 
 export function DocumentoUploadModal({
   personas,
+  vehiculos = [],
   defaultPersonaId,
+  defaultVehiculoId,
   onClose,
   onUploaded,
 }: {
   personas: Persona[];
+  vehiculos?: Vehiculo[];
   defaultPersonaId?: number;
+  defaultVehiculoId?: number;
   onClose: () => void;
   onUploaded: (docId?: number) => void;
 }) {
-  const [personaId, setPersonaId] = useState<number>(defaultPersonaId || personas[0]?.id || 0);
+  const defaultVeh = defaultVehiculoId ? vehiculos.find((v) => v.id === defaultVehiculoId) : undefined;
+  const initialPersonaId =
+    defaultPersonaId ?? (defaultVeh ? defaultVeh.persona_id || 0 : personas[0]?.id || 0);
+
+  const [personaId, setPersonaId] = useState<number>(initialPersonaId);
+  const [vehiculoId, setVehiculoId] = useState<number>(defaultVehiculoId || 0);
   const [titulo, setTitulo] = useState('');
-  const [tipo, setTipo] = useState<TipoDocumento>('DNI');
-  const [esPrincipal, setEsPrincipal] = useState(true);
+  const [tipo, setTipo] = useState<TipoDocumento>(
+    defaultVehiculoId ? 'Permiso Circulación' : 'DNI'
+  );
+  const [esPrincipal, setEsPrincipal] = useState(!defaultVehiculoId && initialPersonaId > 0);
   const [autoTrim, setAutoTrim] = useState(true);
-  const [previewSize, setPreviewSize] = useState<string>('card');
+  const [previewSize, setPreviewSize] = useState<string>(defaultVehiculoId ? 'md' : 'card');
   const [fechaDocumento, setFechaDocumento] = useState('');
   const [notas, setNotas] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -332,6 +344,10 @@ export function DocumentoUploadModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!personaId && !vehiculoId) {
+      setError('Selecciona una persona o un vehículo para asociar el documento.');
+      return;
+    }
     if (!file) {
       setError('Selecciona una imagen (JPG, PNG, WEBP) o un archivo PDF.');
       return;
@@ -357,10 +373,11 @@ export function DocumentoUploadModal({
       }
 
       const fd = new FormData();
-      fd.append('persona_id', String(personaId));
+      if (personaId > 0) fd.append('persona_id', String(personaId));
+      if (vehiculoId > 0) fd.append('vehiculo_id', String(vehiculoId));
       fd.append('titulo', titulo.trim() || file.name);
       fd.append('tipo', tipo);
-      fd.append('es_principal_dni', esPrincipal ? '1' : '0');
+      fd.append('es_principal_dni', personaId > 0 && esPrincipal ? '1' : '0');
       fd.append('crop_x', String(autoCrop.x));
       fd.append('crop_y', String(autoCrop.y));
       fd.append('crop_w', String(autoCrop.w));
@@ -383,7 +400,14 @@ export function DocumentoUploadModal({
   };
 
   return (
-    <ModalShell title="Subir Documento / Pasaporte / DNI" onClose={onClose}>
+    <ModalShell
+      title={
+        defaultVeh
+          ? `Subir Documento — ${defaultVeh.matricula} (${defaultVeh.marca} ${defaultVeh.modelo})`
+          : 'Subir Documento / Pasaporte / DNI'
+      }
+      onClose={onClose}
+    >
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
@@ -391,23 +415,59 @@ export function DocumentoUploadModal({
           </div>
         )}
 
-        {!defaultPersonaId && (
-          <div>
-            <label className={labelCls}>Persona asociada *</label>
-            <select
-              required
-              className={inputCls}
-              value={personaId}
-              onChange={(e) => setPersonaId(Number(e.target.value))}
-            >
-              {personas.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.apellidos}, {p.nombre} ({p.dni})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {!defaultPersonaId && (
+            <div className={!vehiculos.length && !defaultVehiculoId ? 'sm:col-span-2' : ''}>
+              <label className={labelCls}>
+                Persona asociada {vehiculoId > 0 ? '(opcional)' : '*'}
+              </label>
+              <select
+                required={vehiculoId === 0}
+                className={inputCls}
+                value={personaId}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setPersonaId(next);
+                  if (next === 0) setEsPrincipal(false);
+                }}
+              >
+                {vehiculoId > 0 && <option value={0}>Sin titular (solo vehículo)</option>}
+                {personas.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.apellidos}, {p.nombre} ({p.dni})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {defaultVehiculoId && defaultVeh ? (
+            <div className={defaultPersonaId ? 'sm:col-span-2' : ''}>
+              <label className={labelCls}>Vehículo asociado</label>
+              <div className="w-full bg-[#09090B] border border-red-500/30 rounded-lg px-3 py-2 text-sm text-zinc-200 font-mono">
+                {defaultVeh.matricula} — <span className="font-sans">{defaultVeh.marca} {defaultVeh.modelo}</span>
+              </div>
+            </div>
+          ) : (
+            vehiculos.length > 0 && (
+              <div className={defaultPersonaId ? 'sm:col-span-2' : ''}>
+                <label className={labelCls}>Vehículo asociado (opcional)</label>
+                <select
+                  className={inputCls}
+                  value={vehiculoId}
+                  onChange={(e) => setVehiculoId(Number(e.target.value))}
+                >
+                  <option value={0}>Ninguno (solo persona)</option>
+                  {vehiculos.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.matricula} — {v.marca} {v.modelo}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )
+          )}
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
@@ -418,7 +478,7 @@ export function DocumentoUploadModal({
               onChange={(e) => {
                 const next = e.target.value as TipoDocumento;
                 setTipo(next);
-                setEsPrincipal(next === 'DNI' || next === 'Pasaporte');
+                setEsPrincipal(personaId > 0 && (next === 'DNI' || next === 'Pasaporte'));
                 setPreviewSize(
                   next === 'Pasaporte' ? 'passport' : next === 'DNI' ? 'card' : 'md'
                 );
@@ -463,7 +523,11 @@ export function DocumentoUploadModal({
             className={inputCls}
             value={titulo}
             onChange={(e) => setTitulo(e.target.value)}
-            placeholder="Ej. Pasaporte 2026, DNI Anverso o Declaración Renta"
+            placeholder={
+              defaultVehiculoId
+                ? 'Ej. Permiso de Circulación, Tarjeta ITV, Póliza Seguro...'
+                : 'Ej. Pasaporte 2026, DNI Anverso o Declaración Renta'
+            }
           />
         </div>
 
@@ -477,15 +541,17 @@ export function DocumentoUploadModal({
             />
             Recortar automáticamente bordes blancos del escáner al subir (ideal para Pasaporte/DNI/PDF)
           </label>
-          <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={esPrincipal}
-              onChange={(e) => setEsPrincipal(e.target.checked)}
-              className="rounded border-white/20 bg-[#09090B] accent-red-600"
-            />
-            Mostrar como documento principal al abrir la ficha
-          </label>
+          {personaId > 0 && (
+            <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={esPrincipal}
+                onChange={(e) => setEsPrincipal(e.target.checked)}
+                className="rounded border-white/20 bg-[#09090B] accent-red-600"
+              />
+              Mostrar como documento principal al abrir la ficha
+            </label>
+          )}
         </div>
 
         <div>
@@ -546,15 +612,18 @@ export function DocumentoUploadModal({
 
 export function DocumentoEditModal({
   doc,
+  vehiculos = [],
   onClose,
   onSaved,
 }: {
   doc: Documento;
+  vehiculos?: Vehiculo[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [titulo, setTitulo] = useState(doc.titulo);
   const [tipo, setTipo] = useState<TipoDocumento>(doc.tipo);
+  const [vehiculoId, setVehiculoId] = useState<number>(doc.vehiculo_id || 0);
   const [esPrincipal, setEsPrincipal] = useState(doc.es_principal_dni === 1);
   const [fechaDocumento, setFechaDocumento] = useState(doc.fecha_documento || '');
   const [notas, setNotas] = useState(doc.notas || '');
@@ -568,9 +637,10 @@ export function DocumentoEditModal({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          vehiculo_id: vehiculoId > 0 ? vehiculoId : null,
           titulo,
           tipo,
-          es_principal_dni: esPrincipal,
+          es_principal_dni: doc.persona_id ? esPrincipal : false,
           fecha_documento: fechaDocumento,
           notas,
         }),
@@ -619,15 +689,34 @@ export function DocumentoEditModal({
             />
           </div>
         </div>
-        <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={esPrincipal}
-            onChange={(e) => setEsPrincipal(e.target.checked)}
-            className="accent-red-600"
-          />
-          Marcar como DNI / documento principal de esta persona
-        </label>
+        {vehiculos.length > 0 && (
+          <div>
+            <label className={labelCls}>Vehículo asociado (opcional)</label>
+            <select
+              className={inputCls}
+              value={vehiculoId}
+              onChange={(e) => setVehiculoId(Number(e.target.value))}
+            >
+              <option value={0}>Ninguno</option>
+              {vehiculos.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.matricula} — {v.marca} {v.modelo}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        {doc.persona_id !== null && (
+          <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={esPrincipal}
+              onChange={(e) => setEsPrincipal(e.target.checked)}
+              className="accent-red-600"
+            />
+            Marcar como DNI / documento principal de esta persona
+          </label>
+        )}
         <div>
           <label className={labelCls}>Notas</label>
           <textarea

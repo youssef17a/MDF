@@ -31,17 +31,30 @@ try {
             }
             $persona['id'] = (int) $persona['id'];
 
-            $docsStmt = $pdo->prepare('SELECT * FROM documentos WHERE persona_id = ? ORDER BY es_principal_dni DESC, id DESC');
+            $docsStmt = $pdo->prepare('
+                SELECT d.*, v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
+                FROM documentos d
+                LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+                WHERE d.persona_id = ?
+                ORDER BY d.es_principal_dni DESC, d.id DESC
+            ');
             $docsStmt->execute([$targetId]);
             $docs = array_map('format_doc_row', $docsStmt->fetchAll());
 
-            $vehStmt = $pdo->prepare('SELECT * FROM vehiculos WHERE persona_id = ? ORDER BY id DESC');
+            $vehStmt = $pdo->prepare('
+                SELECT v.*,
+                    (SELECT COUNT(*) FROM documentos d WHERE d.vehiculo_id = v.id) AS total_documentos
+                FROM vehiculos v
+                WHERE v.persona_id = ?
+                ORDER BY v.id DESC
+            ');
             $vehStmt->execute([$targetId]);
             $vehiculos = $vehStmt->fetchAll();
             foreach ($vehiculos as &$v) {
                 $v['id'] = (int) $v['id'];
                 $v['persona_id'] = $v['persona_id'] !== null ? (int) $v['persona_id'] : null;
                 $v['anio'] = $v['anio'] !== null ? (int) $v['anio'] : null;
+                $v['total_documentos'] = (int) ($v['total_documentos'] ?? 0);
             }
             unset($v);
 

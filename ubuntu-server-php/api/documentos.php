@@ -8,7 +8,18 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $targetId = $routeId ?? (isset($_GET['id']) && ctype_digit((string) $_GET['id']) ? (int) $_GET['id'] : 0);
 $subAction = $routeSub ?? '';
 
-const ALLOWED_TIPOS = ['DNI', 'Pasaporte', 'Carnet Conducir', 'Declaración', 'Permiso Circulación', 'Seguro', 'Contrato', 'Multa PDF', 'Otro'];
+const ALLOWED_TIPOS = [
+    'DNI',
+    'Pasaporte',
+    'Carnet Conducir',
+    'Declaración',
+    'Permiso Circulación',
+    'ITV / Ficha Técnica',
+    'Seguro',
+    'Contrato',
+    'Multa PDF',
+    'Otro',
+];
 const ALLOWED_MIMES = [
     'image/jpeg'      => 'jpg',
     'image/png'       => 'png',
@@ -16,17 +27,44 @@ const ALLOWED_MIMES = [
     'application/pdf' => 'pdf',
 ];
 
+function fetch_doc_with_joins(PDO $pdo, int $docId): ?array
+{
+    $stmt = $pdo->prepare('
+        SELECT d.*,
+            CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre,
+            p.dni AS persona_dni,
+            v.matricula AS vehiculo_matricula,
+            v.marca AS vehiculo_marca,
+            v.modelo AS vehiculo_modelo
+        FROM documentos d
+        LEFT JOIN personas p ON p.id = d.persona_id
+        LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+        WHERE d.id = ?
+        LIMIT 1
+    ');
+    $stmt->execute([$docId]);
+    $row = $stmt->fetch();
+    return $row ? format_doc_row($row) : null;
+}
+
 try {
     if ($method === 'GET') {
         require_auth($pdo, ['consulta', 'editor', 'admin']);
         $personaId = isset($_GET['persona_id']) ? (int) $_GET['persona_id'] : 0;
+        $vehiculoId = isset($_GET['vehiculo_id']) ? (int) $_GET['vehiculo_id'] : 0;
         $tipo = trim((string) ($_GET['tipo'] ?? ''));
         $q = trim((string) ($_GET['q'] ?? ''));
 
         $sql = '
-            SELECT d.*, CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre, p.dni AS persona_dni
+            SELECT d.*,
+                CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre,
+                p.dni AS persona_dni,
+                v.matricula AS vehiculo_matricula,
+                v.marca AS vehiculo_marca,
+                v.modelo AS vehiculo_modelo
             FROM documentos d
-            INNER JOIN personas p ON p.id = d.persona_id
+            LEFT JOIN personas p ON p.id = d.persona_id
+            LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
             WHERE 1=1
         ';
         $params = [];
@@ -35,14 +73,18 @@ try {
             $sql .= ' AND d.persona_id = ?';
             $params[] = $personaId;
         }
+        if ($vehiculoId > 0) {
+            $sql .= ' AND d.vehiculo_id = ?';
+            $params[] = $vehiculoId;
+        }
         if ($tipo !== '' && in_array($tipo, ALLOWED_TIPOS, true)) {
             $sql .= ' AND d.tipo = ?';
             $params[] = $tipo;
         }
         if ($q !== '') {
             $like = '%' . $q . '%';
-            $sql .= ' AND (d.titulo LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ?)';
-            array_push($params, $like, $like, $like, $like);
+            $sql .= ' AND (d.titulo LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ? OR v.matricula LIKE ? OR v.marca LIKE ? OR v.modelo LIKE ?)';
+            array_push($params, $like, $like, $like, $like, $like, $like, $like);
         }
 
         $sql .= ' ORDER BY d.es_principal_dni DESC, d.id DESC';
@@ -55,17 +97,20 @@ try {
     require_auth($pdo, ['editor', 'admin']);
 
     if ($method === 'POST') {
-        $personaId = (int) ($_POST['persona_id'] ?? 0);
+        $rawPersonaId = (int) ($_POST['persona_id'] ?? 0);
+        $rawVehiculoId = (int) ($_POST['vehiculo_id'] ?? 0);
+        $personaId = $rawPersonaId > 0 ? $rawPersonaId : null;
+        $vehiculoId = $rawVehiculoId > 0 ? $rawVehiculoId : null;
         $titulo = trim((string) ($_POST['titulo'] ?? ''));
         $tipoRaw = trim((string) ($_POST['tipo'] ?? 'Otro'));
         $tipo = in_array($tipoRaw, ALLOWED_TIPOS, true) ? $tipoRaw : 'Otro';
         $esRaw = $_POST['es_principal_dni'] ?? '0';
-        $esPrincipalDni = ($esRaw === '1' || $esRaw === 'true' || $esRaw === true) ? 1 : 0;
+        $esPrincipalDni = ($personaId !== null && ($esRaw === '1' || $esRaw === 'true' || $esRaw === true)) ? 1 : 0;
         $fechaDoc = trim((string) ($_POST['fecha_documento'] ?? ''));
         $notas = trim((string) ($_POST['notas'] ?? ''));
 
-        if ($personaId <= 0 || $titulo === '') {
-            json_error('Persona y título del documento son obligatorios.', 422);
+        if (($personaId === null && $vehiculoId === null) || $titulo === '') {
+            json_error('Debes indicar una persona o vehículo y un título para el documento.', 422);
         }
         if (!isset($_FILES['archivo']) || ($_FILES['archivo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
             json_error('Debes adjuntar un archivo de imagen o PDF.', 422);
@@ -84,15 +129,25 @@ try {
             json_error('Formato no admitido. Solo JPG, PNG, WEBP o PDF.', 415);
         }
 
-        $pCheck = $pdo->prepare('SELECT id FROM personas WHERE id = ?');
-        $pCheck->execute([$personaId]);
-        if (!$pCheck->fetch()) {
-            json_error('La persona seleccionada no existe.', 404);
+        if ($personaId !== null) {
+            $pCheck = $pdo->prepare('SELECT id FROM personas WHERE id = ?');
+            $pCheck->execute([$personaId]);
+            if (!$pCheck->fetch()) {
+                json_error('La persona seleccionada no existe.', 404);
+            }
+        }
+        if ($vehiculoId !== null) {
+            $vCheck = $pdo->prepare('SELECT id FROM vehiculos WHERE id = ?');
+            $vCheck->execute([$vehiculoId]);
+            if (!$vCheck->fetch()) {
+                json_error('El vehículo seleccionado no existe.', 404);
+            }
         }
 
         $storageDir = get_storage_dir();
         $ext = ALLOWED_MIMES[$mime];
-        $safeName = sprintf('doc_%d_%s.%s', $personaId, bin2hex(random_bytes(8)), $ext);
+        $prefixId = $personaId ?? $vehiculoId ?? 0;
+        $safeName = sprintf('doc_%d_%s.%s', $prefixId, bin2hex(random_bytes(8)), $ext);
         $destPath = $storageDir . DIRECTORY_SEPARATOR . $safeName;
 
         if (!move_uploaded_file($tmpPath, $destPath)) {
@@ -100,7 +155,7 @@ try {
         }
         @chmod($destPath, 0640);
 
-        if ($esPrincipalDni === 1) {
+        if ($esPrincipalDni === 1 && $personaId !== null) {
             $clear = $pdo->prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?');
             $clear->execute([$personaId]);
         }
@@ -115,11 +170,12 @@ try {
         $previewSize = substr(trim((string) ($_POST['preview_size'] ?? $defaultPreview)), 0, 16) ?: 'md';
 
         $stmt = $pdo->prepare('
-            INSERT INTO documentos (persona_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $stmt->execute([
             $personaId,
+            $vehiculoId,
             $titulo,
             $tipo,
             $esPrincipalDni,
@@ -138,10 +194,7 @@ try {
         ]);
 
         $newId = (int) $pdo->lastInsertId();
-        $row = $pdo->prepare('SELECT * FROM documentos WHERE id = ?');
-        $row->execute([$newId]);
-        $created = $row->fetch();
-        json_response(format_doc_row($created), 201);
+        json_response(fetch_doc_with_joins($pdo, $newId), 201);
     }
 
     if ($method === 'PATCH' || $method === 'PUT') {
@@ -168,22 +221,28 @@ try {
             }
             $tipoRaw = trim((string) ($data['tipo'] ?? 'Otro'));
             $tipo = in_array($tipoRaw, ALLOWED_TIPOS, true) ? $tipoRaw : 'Otro';
-            $esPrincipal = !empty($data['es_principal_dni']) ? 1 : 0;
 
-            $cur = $pdo->prepare('SELECT persona_id FROM documentos WHERE id = ?');
+            $cur = $pdo->prepare('SELECT persona_id, vehiculo_id FROM documentos WHERE id = ?');
             $cur->execute([$targetId]);
             $docRow = $cur->fetch();
             if (!$docRow) {
                 json_error('Documento no encontrado.', 404);
             }
 
-            if ($esPrincipal === 1) {
+            $vehiculoId = array_key_exists('vehiculo_id', $data)
+                ? (!empty($data['vehiculo_id']) ? (int) $data['vehiculo_id'] : null)
+                : ($docRow['vehiculo_id'] !== null ? (int) $docRow['vehiculo_id'] : null);
+            $personaId = $docRow['persona_id'] !== null ? (int) $docRow['persona_id'] : null;
+            $esPrincipal = ($personaId !== null && !empty($data['es_principal_dni'])) ? 1 : 0;
+
+            if ($esPrincipal === 1 && $personaId !== null) {
                 $clear = $pdo->prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?');
-                $clear->execute([(int) $docRow['persona_id']]);
+                $clear->execute([$personaId]);
             }
 
-            $stmt = $pdo->prepare('UPDATE documentos SET titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, notas = ? WHERE id = ?');
+            $stmt = $pdo->prepare('UPDATE documentos SET vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, notas = ? WHERE id = ?');
             $stmt->execute([
+                $vehiculoId,
                 $titulo,
                 $tipo,
                 $esPrincipal,
@@ -193,13 +252,11 @@ try {
             ]);
         }
 
-        $row = $pdo->prepare('SELECT * FROM documentos WHERE id = ?');
-        $row->execute([$targetId]);
-        $updated = $row->fetch();
+        $updated = fetch_doc_with_joins($pdo, $targetId);
         if (!$updated) {
             json_error('Documento no encontrado.', 404);
         }
-        json_response(format_doc_row($updated));
+        json_response($updated);
     }
 
     if ($method === 'DELETE') {

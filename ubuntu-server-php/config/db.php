@@ -162,7 +162,8 @@ function require_auth(PDO $pdo, array $allowedRoles = ['consulta', 'editor', 'ad
 function format_doc_row(array $row): array
 {
     $row['id'] = (int) $row['id'];
-    $row['persona_id'] = (int) $row['persona_id'];
+    $row['persona_id'] = isset($row['persona_id']) && $row['persona_id'] !== null ? (int) $row['persona_id'] : null;
+    $row['vehiculo_id'] = isset($row['vehiculo_id']) && $row['vehiculo_id'] !== null ? (int) $row['vehiculo_id'] : null;
     $row['es_principal_dni'] = (int) ($row['es_principal_dni'] ?? 0);
     $row['crop_x'] = (float) ($row['crop_x'] ?? 0);
     $row['crop_y'] = (float) ($row['crop_y'] ?? 0);

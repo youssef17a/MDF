@@ -289,6 +289,12 @@ export function DocumentLightboxModal({
                   <span className="text-xs text-zinc-400 truncate">{documento.persona_nombre}</span>
                 </>
               )}
+              {documento.vehiculo_matricula && (
+                <>
+                  <span className="text-zinc-600">·</span>
+                  <span className="text-xs font-mono text-zinc-300 truncate">{documento.vehiculo_matricula}</span>
+                </>
+              )}
               {renderedDims.w > 0 && (
                 <>
                   <span className="text-zinc-600">·</span>
@@ -329,19 +335,19 @@ export function DocumentLightboxModal({
             </div>
           )}
 
-          {onOpenPersona && documento.persona_id > 0 && (
+          {onOpenPersona && documento.persona_id && documento.persona_id > 0 ? (
             <button
               type="button"
               onClick={() => {
                 onClose();
-                onOpenPersona(documento.persona_id);
+                onOpenPersona(documento.persona_id!);
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#121216] hover:bg-white/5 text-xs text-zinc-200 whitespace-nowrap"
             >
               <User className="w-3.5 h-3.5 text-red-400" />
               Ver ficha
             </button>
-          )}
+          ) : null}
 
           {canEdit && onOpenCrop && documento.id > 0 && (
             <button

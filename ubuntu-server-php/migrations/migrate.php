@@ -36,6 +36,14 @@ $hasColumn = function (string $table, string $col) use ($pdo, $dbName): bool {
     return (int) $q->fetchColumn() > 0;
 };
 
+// Permitir documentos vinculados solo a un vehículo (persona_id opcional)
+$pdo->exec('ALTER TABLE documentos MODIFY COLUMN persona_id INT UNSIGNED NULL');
+
+if (!$hasColumn('documentos', 'vehiculo_id')) {
+    $pdo->exec('ALTER TABLE documentos ADD COLUMN vehiculo_id INT UNSIGNED NULL AFTER persona_id');
+    $pdo->exec('ALTER TABLE documentos ADD INDEX idx_documentos_vehiculo (vehiculo_id)');
+    $pdo->exec('ALTER TABLE documentos ADD CONSTRAINT fk_documentos_vehiculo FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL');
+}
 if (!$hasColumn('documentos', 'pagina_pdf')) {
     $pdo->exec('ALTER TABLE documentos ADD COLUMN pagina_pdf SMALLINT UNSIGNED NOT NULL DEFAULT 1 AFTER rotacion');
 }
@@ -46,7 +54,7 @@ if (!$hasColumn('documentos', 'preview_size')) {
 // Asegurar ENUM completo de tipos de documento
 $pdo->exec("
     ALTER TABLE documentos
-    MODIFY COLUMN tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Declaración', 'Permiso Circulación', 'Seguro', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro'
+    MODIFY COLUMN tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Declaración', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro'
 ");
 
 echo "[OK] Migración de MariaDB completada sin pérdida de datos.\n";

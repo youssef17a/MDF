@@ -17,12 +17,60 @@ function format_vehiculo_row(array $row): array
     if (isset($row['total_multas'])) {
         $row['total_multas'] = (int) $row['total_multas'];
     }
+    if (isset($row['total_documentos'])) {
+        $row['total_documentos'] = (int) $row['total_documentos'];
+    }
     return $row;
 }
 
 try {
     if ($method === 'GET') {
         require_auth($pdo, ['consulta', 'editor', 'admin']);
+
+        if ($targetId > 0) {
+            $stmt = $pdo->prepare('
+                SELECT v.*, CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre, p.dni AS persona_dni
+                FROM vehiculos v
+                LEFT JOIN personas p ON p.id = v.persona_id
+                WHERE v.id = ?
+                LIMIT 1
+            ');
+            $stmt->execute([$targetId]);
+            $vehiculo = $stmt->fetch();
+            if (!$vehiculo) {
+                json_error('Vehículo no encontrado', 404);
+            }
+            $vehiculo = format_vehiculo_row($vehiculo);
+
+            $docsStmt = $pdo->prepare('
+                SELECT d.*,
+                    CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre,
+                    p.dni AS persona_dni,
+                    v.matricula AS vehiculo_matricula,
+                    v.marca AS vehiculo_marca,
+                    v.modelo AS vehiculo_modelo
+                FROM documentos d
+                LEFT JOIN personas p ON p.id = d.persona_id
+                LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+                WHERE d.vehiculo_id = ?
+                ORDER BY d.id DESC
+            ');
+            $docsStmt->execute([$targetId]);
+            $vehiculo['documentos'] = array_map('format_doc_row', $docsStmt->fetchAll());
+
+            $mulStmt = $pdo->prepare('
+                SELECT m.*, CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre, p.dni AS persona_dni
+                FROM multas m
+                INNER JOIN personas p ON p.id = m.persona_id
+                WHERE m.vehiculo_id = ?
+                ORDER BY m.fecha_infraccion DESC, m.id DESC
+            ');
+            $mulStmt->execute([$targetId]);
+            $vehiculo['multas'] = array_map('format_multa_row', $mulStmt->fetchAll());
+
+            json_response($vehiculo);
+        }
+
         $personaId = isset($_GET['persona_id']) ? (int) $_GET['persona_id'] : 0;
         $q = trim((string) ($_GET['q'] ?? ''));
 
@@ -30,7 +78,8 @@ try {
             SELECT v.*,
                 CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre,
                 p.dni AS persona_dni,
-                (SELECT COUNT(*) FROM multas m WHERE m.vehiculo_id = v.id) AS total_multas
+                (SELECT COUNT(*) FROM multas m WHERE m.vehiculo_id = v.id) AS total_multas,
+                (SELECT COUNT(*) FROM documentos d WHERE d.vehiculo_id = v.id) AS total_documentos
             FROM vehiculos v
             LEFT JOIN personas p ON p.id = v.persona_id
             WHERE 1=1
@@ -144,6 +193,15 @@ try {
         if ($targetId <= 0) {
             json_error('ID inválido', 400);
         }
+        // Limpiar documentos exclusivos del vehículo (sin persona asociada) para no dejar huérfanos
+        $orphanStmt = $pdo->prepare('SELECT id, archivo_url FROM documentos WHERE vehiculo_id = ? AND persona_id IS NULL');
+        $orphanStmt->execute([$targetId]);
+        foreach ($orphanStmt->fetchAll() as $doc) {
+            safe_delete_stored_file((string) ($doc['archivo_url'] ?? ''));
+            $delDoc = $pdo->prepare('DELETE FROM documentos WHERE id = ?');
+            $delDoc->execute([(int) $doc['id']]);
+        }
+
         $stmt = $pdo->prepare('DELETE FROM vehiculos WHERE id = ?');
         $stmt->execute([$targetId]);
         json_response(['deleted' => true, 'id' => $targetId]);

@@ -32,6 +32,7 @@ import {
   VehiculoModal,
 } from './components/Modals';
 import { PersonaDetailView } from './components/PersonaDetailView';
+import { VehiculoDocumentsModal } from './components/VehiculoDocumentsModal';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api';
 import { downloadCsv, getExpirationStatus } from './lib/utils';
 import type {
@@ -55,6 +56,7 @@ const DOC_FILTERS: Array<'Todos' | TipoDocumento> = [
   'Carnet Conducir',
   'Declaración',
   'Permiso Circulación',
+  'ITV / Ficha Técnica',
   'Seguro',
   'Contrato',
   'Multa PDF',
@@ -92,6 +94,8 @@ export default function App() {
     open: false,
   });
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadDefaultVehiculoId, setUploadDefaultVehiculoId] = useState<number | undefined>(undefined);
+  const [vehiculoDocsTarget, setVehiculoDocsTarget] = useState<Vehiculo | null>(null);
   const [vehiculoModal, setVehiculoModal] = useState<{ open: boolean; item?: Vehiculo | null }>({
     open: false,
   });
@@ -809,39 +813,63 @@ export default function App() {
                       </div>
                       <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                         <div>
-                          <div className="text-xs text-red-400 font-medium">
-                            {doc.tipo}
-                            {doc.es_principal_dni === 1 ? ' · Principal' : ''}
+                          <div className="text-xs text-red-400 font-medium flex flex-wrap items-center gap-x-1.5">
+                            <span>{doc.tipo}</span>
+                            {doc.es_principal_dni === 1 && <span>· Principal</span>}
+                            {doc.vehiculo_matricula && (
+                              <span className="font-mono text-zinc-300">· {doc.vehiculo_matricula}</span>
+                            )}
                           </div>
                           <h3 className="text-sm font-semibold text-white mt-1 line-clamp-1">
                             {doc.titulo}
                           </h3>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openPersonaDetail(doc.persona_id);
-                            }}
-                            className="text-xs text-zinc-400 hover:text-red-400 mt-1 text-left transition-colors"
-                          >
-                            {doc.persona_nombre} · <span className="font-mono">{doc.persona_dni}</span>
-                          </button>
+                          {doc.persona_id ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openPersonaDetail(doc.persona_id!);
+                              }}
+                              className="text-xs text-zinc-400 hover:text-red-400 mt-1 text-left transition-colors"
+                            >
+                              {doc.persona_nombre} · <span className="font-mono">{doc.persona_dni}</span>
+                            </button>
+                          ) : doc.vehiculo_matricula ? (
+                            <div className="text-xs text-zinc-400 mt-1 font-mono">
+                              Vehículo {doc.vehiculo_matricula}
+                              {doc.vehiculo_marca ? ` · ${doc.vehiculo_marca} ${doc.vehiculo_modelo || ''}` : ''}
+                            </div>
+                          ) : null}
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-xs text-zinc-500">
                           <span className="font-mono tabular-nums">
                             {doc.fecha_documento || 'Sin fecha'}
                           </span>
                           <div className="flex items-center gap-3">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openPersonaDetail(doc.persona_id);
-                              }}
-                              className="text-zinc-300 hover:text-white"
-                            >
-                              Ver ficha
-                            </button>
+                            {doc.persona_id ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openPersonaDetail(doc.persona_id!);
+                                }}
+                                className="text-zinc-300 hover:text-white"
+                              >
+                                Ver ficha
+                              </button>
+                            ) : doc.vehiculo_id ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const veh = vehiculos.find((item) => item.id === doc.vehiculo_id);
+                                  if (veh) setVehiculoDocsTarget(veh);
+                                }}
+                                className="text-zinc-300 hover:text-white"
+                              >
+                                Ver vehículo
+                              </button>
+                            ) : null}
                             {canEdit && (
                               <button
                                 onClick={(e) => {
@@ -920,13 +948,18 @@ export default function App() {
                           <th className="px-5 py-3.5 font-medium">Vehículo</th>
                           <th className="px-5 py-3.5 font-medium">Titular Asignado</th>
                           <th className="px-5 py-3.5 font-medium">ITV / Seguro</th>
+                          <th className="px-5 py-3.5 font-medium">Documentos</th>
                           <th className="px-5 py-3.5 font-medium">Estado</th>
                           {canEdit && <th className="px-5 py-3.5 font-medium text-right">Acciones</th>}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/[0.06]">
                         {vehiculos.map((v) => (
-                          <tr key={v.id} className="hover:bg-white/[0.02]">
+                          <tr
+                            key={v.id}
+                            onClick={() => setVehiculoDocsTarget(v)}
+                            className="hover:bg-white/[0.03] cursor-pointer transition-colors"
+                          >
                             <td className="px-5 py-3.5 font-mono tabular-nums font-semibold text-red-400">
                               {v.matricula}
                             </td>
@@ -938,7 +971,7 @@ export default function App() {
                                 {[v.anio, v.color, v.bastidor].filter(Boolean).join(' · ') || '—'}
                               </div>
                             </td>
-                            <td className="px-5 py-3.5">
+                            <td className="px-5 py-3.5" onClick={(e) => e.stopPropagation()}>
                               {v.persona_id ? (
                                 <button
                                   onClick={() => openPersonaDetail(v.persona_id!)}
@@ -973,6 +1006,16 @@ export default function App() {
                               })()}
                               <div className="text-zinc-500">{v.seguro_compania || 'Sin seguro'}</div>
                             </td>
+                            <td className="px-5 py-3.5 text-xs" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => setVehiculoDocsTarget(v)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 bg-[#09090B] hover:border-red-500/40 text-xs text-zinc-200 transition-colors whitespace-nowrap"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5 text-red-400" />
+                                <span>{v.total_documentos ?? 0} docs</span>
+                              </button>
+                            </td>
                             <td className="px-5 py-3.5 text-xs">
                               <span
                                 className={
@@ -987,10 +1030,23 @@ export default function App() {
                               </span>
                             </td>
                             {canEdit && (
-                              <td className="px-5 py-3.5 text-right">
+                              <td className="px-5 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
                                 <div className="inline-flex items-center gap-1">
                                   <button
+                                    type="button"
+                                    onClick={() => {
+                                      setUploadDefaultVehiculoId(v.id);
+                                      setUploadModalOpen(true);
+                                    }}
+                                    title="Subir documento al vehículo"
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-zinc-200 hover:text-red-400 hover:bg-red-950/30 transition-colors"
+                                  >
+                                    <Upload className="w-3.5 h-3.5" />
+                                    <span className="hidden xl:inline">Subir</span>
+                                  </button>
+                                  <button
                                     onClick={() => setVehiculoModal({ open: true, item: v })}
+                                    title="Editar vehículo"
                                     className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5"
                                   >
                                     <Edit3 className="w-3.5 h-3.5" />
@@ -1005,6 +1061,7 @@ export default function App() {
                                         },
                                       })
                                     }
+                                    title="Eliminar vehículo"
                                     className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-red-950/30"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -1237,8 +1294,25 @@ export default function App() {
       {canEdit && uploadModalOpen && (
         <DocumentoUploadModal
           personas={personas}
-          onClose={() => setUploadModalOpen(false)}
+          vehiculos={vehiculos}
+          defaultVehiculoId={uploadDefaultVehiculoId}
+          onClose={() => {
+            setUploadModalOpen(false);
+            setUploadDefaultVehiculoId(undefined);
+          }}
           onUploaded={loadAll}
+        />
+      )}
+
+      {vehiculoDocsTarget && (
+        <VehiculoDocumentsModal
+          vehiculo={vehiculoDocsTarget}
+          personas={personas}
+          vehiculos={vehiculos}
+          canEdit={canEdit}
+          onClose={() => setVehiculoDocsTarget(null)}
+          onUpdated={loadAll}
+          onOpenPersona={(pid) => openPersonaDetail(pid)}
         />
       )}
 
@@ -1271,7 +1345,13 @@ export default function App() {
           onClose={() => setLightboxDoc(null)}
           onSelectDoc={(next) => setLightboxDoc(next)}
           onOpenPersona={(pid) => openPersonaDetail(pid)}
-          onOpenCrop={(doc) => openPersonaDetail(doc.persona_id)}
+          onOpenCrop={
+            lightboxDoc.persona_id
+              ? (doc) => {
+                  if (doc.persona_id) openPersonaDetail(doc.persona_id);
+                }
+              : undefined
+          }
           onSaveCropAndSize={async (docId, payload) => {
             await apiFetch(`/api/documentos/${docId}/crop`, {
               method: 'PATCH',

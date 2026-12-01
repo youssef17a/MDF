@@ -57,9 +57,10 @@ CREATE TABLE IF NOT EXISTS personas (
 
 CREATE TABLE IF NOT EXISTS documentos (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  persona_id INT UNSIGNED NOT NULL,
+  persona_id INT UNSIGNED NULL,
+  vehiculo_id INT UNSIGNED NULL,
   titulo VARCHAR(180) NOT NULL,
-  tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Declaración', 'Permiso Circulación', 'Seguro', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro',
+  tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Declaración', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro',
   es_principal_dni TINYINT(1) NOT NULL DEFAULT 0,
   archivo_url VARCHAR(500) NOT NULL,
   nombre_archivo VARCHAR(255) NULL,
@@ -77,7 +78,11 @@ CREATE TABLE IF NOT EXISTS documentos (
   CONSTRAINT fk_documentos_persona
     FOREIGN KEY (persona_id) REFERENCES personas(id)
     ON DELETE CASCADE,
+  CONSTRAINT fk_documentos_vehiculo
+    FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id)
+    ON DELETE SET NULL,
   INDEX idx_documentos_persona (persona_id),
+  INDEX idx_documentos_vehiculo (vehiculo_id),
   INDEX idx_documentos_tipo (tipo)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

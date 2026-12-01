@@ -57,7 +57,8 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS documentos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    persona_id INTEGER NOT NULL,
+    persona_id INTEGER,
+    vehiculo_id INTEGER,
     titulo TEXT NOT NULL,
     tipo TEXT NOT NULL DEFAULT 'Otro',
     es_principal_dni INTEGER NOT NULL DEFAULT 0,
@@ -69,10 +70,13 @@ db.exec(`
     crop_w REAL NOT NULL DEFAULT 100,
     crop_h REAL NOT NULL DEFAULT 100,
     rotacion INTEGER NOT NULL DEFAULT 0,
+    pagina_pdf INTEGER NOT NULL DEFAULT 1,
+    preview_size TEXT NOT NULL DEFAULT 'md',
     fecha_documento TEXT,
     notas TEXT,
     created_at TEXT DEFAULT (datetime('now')),
-    FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
+    FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
+    FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
   );
 
   CREATE TABLE IF NOT EXISTS vehiculos (
@@ -141,6 +145,48 @@ ensureColumn('multas', 'nombre_archivo', 'TEXT');
 ensureColumn('multas', 'mime_type', 'TEXT');
 ensureColumn('documentos', 'pagina_pdf', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('documentos', 'preview_size', "TEXT NOT NULL DEFAULT 'md'");
+ensureColumn('documentos', 'vehiculo_id', 'INTEGER REFERENCES vehiculos(id) ON DELETE SET NULL');
+
+// Permitir persona_id NULL en bases SQLite existentes para documentos exclusivos de vehículo
+(() => {
+  const docCols = db.prepare('PRAGMA table_info(documentos)').all() as Array<{ name: string; notnull: number }>;
+  const pCol = docCols.find((c) => c.name === 'persona_id');
+  if (pCol && pCol.notnull === 1) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN TRANSACTION;
+      CREATE TABLE documentos_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        persona_id INTEGER,
+        vehiculo_id INTEGER,
+        titulo TEXT NOT NULL,
+        tipo TEXT NOT NULL DEFAULT 'Otro',
+        es_principal_dni INTEGER NOT NULL DEFAULT 0,
+        archivo_url TEXT NOT NULL,
+        nombre_archivo TEXT,
+        mime_type TEXT,
+        crop_x REAL NOT NULL DEFAULT 0,
+        crop_y REAL NOT NULL DEFAULT 0,
+        crop_w REAL NOT NULL DEFAULT 100,
+        crop_h REAL NOT NULL DEFAULT 100,
+        rotacion INTEGER NOT NULL DEFAULT 0,
+        pagina_pdf INTEGER NOT NULL DEFAULT 1,
+        preview_size TEXT NOT NULL DEFAULT 'md',
+        fecha_documento TEXT,
+        notas TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
+        FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
+      );
+      INSERT INTO documentos_new (id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas, created_at)
+      SELECT id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas, created_at FROM documentos;
+      DROP TABLE documentos;
+      ALTER TABLE documentos_new RENAME TO documentos;
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
+  }
+})();
 
 function seedInitialData() {
   const countRow = db.prepare('SELECT COUNT(*) AS total FROM personas').get() as { total: number };
@@ -517,6 +563,7 @@ const ALLOWED_TIPOS = new Set([
   'Carnet Conducir',
   'Declaración',
   'Permiso Circulación',
+  'ITV / Ficha Técnica',
   'Seguro',
   'Contrato',
   'Multa PDF',
@@ -1038,11 +1085,24 @@ async function startServer() {
 
     const documentos = (
       db
-        .prepare('SELECT * FROM documentos WHERE persona_id = ? ORDER BY es_principal_dni DESC, id DESC')
+        .prepare(`
+          SELECT d.*, v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
+          FROM documentos d
+          LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+          WHERE d.persona_id = ?
+          ORDER BY d.es_principal_dni DESC, d.id DESC
+        `)
         .all(id) as Array<Record<string, unknown>>
     ).map(toPublicDoc);
 
-    const vehiculos = db.prepare('SELECT * FROM vehiculos WHERE persona_id = ? ORDER BY id DESC').all(id);
+    const vehiculos = db
+      .prepare(`
+        SELECT v.*, (SELECT COUNT(*) FROM documentos d WHERE d.vehiculo_id = v.id) AS total_documentos
+        FROM vehiculos v
+        WHERE v.persona_id = ?
+        ORDER BY v.id DESC
+      `)
+      .all(id);
 
     const multas = (
       db
@@ -1186,13 +1246,20 @@ async function startServer() {
   // =========================================================================
   app.get('/api/documentos', requireAuth(), (req: Request, res: Response) => {
     const personaId = Number(req.query.persona_id || 0);
+    const vehiculoId = Number(req.query.vehiculo_id || 0);
     const tipo = String(req.query.tipo || '').trim();
     const q = String(req.query.q || '').trim();
 
     let sql = `
-      SELECT d.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni
+      SELECT d.*,
+        p.nombre || ' ' || p.apellidos AS persona_nombre,
+        p.dni AS persona_dni,
+        v.matricula AS vehiculo_matricula,
+        v.marca AS vehiculo_marca,
+        v.modelo AS vehiculo_modelo
       FROM documentos d
-      INNER JOIN personas p ON p.id = d.persona_id
+      LEFT JOIN personas p ON p.id = d.persona_id
+      LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
       WHERE 1=1
     `;
     const params: Array<string | number> = [];
@@ -1201,14 +1268,18 @@ async function startServer() {
       sql += ' AND d.persona_id = ?';
       params.push(personaId);
     }
+    if (vehiculoId > 0) {
+      sql += ' AND d.vehiculo_id = ?';
+      params.push(vehiculoId);
+    }
     if (tipo && ALLOWED_TIPOS.has(tipo)) {
       sql += ' AND d.tipo = ?';
       params.push(tipo);
     }
     if (q) {
-      sql += ' AND (d.titulo LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ?)';
+      sql += ' AND (d.titulo LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ? OR v.matricula LIKE ? OR v.marca LIKE ? OR v.modelo LIKE ?)';
       const like = `%${q}%`;
-      params.push(like, like, like, like);
+      params.push(like, like, like, like, like, like, like);
     }
 
     sql += ' ORDER BY d.es_principal_dni DESC, d.id DESC';
@@ -1222,16 +1293,22 @@ async function startServer() {
     upload.single('archivo'),
     (req: Request, res: Response) => {
       const body = req.body || {};
-      const personaId = Number(body.persona_id || 0);
+      const rawPersonaId = Number(body.persona_id || 0);
+      const rawVehiculoId = Number(body.vehiculo_id || 0);
+      const personaId = Number.isInteger(rawPersonaId) && rawPersonaId > 0 ? rawPersonaId : null;
+      const vehiculoId = Number.isInteger(rawVehiculoId) && rawVehiculoId > 0 ? rawVehiculoId : null;
       const titulo = String(body.titulo || '').trim();
       const tipoRaw = String(body.tipo || 'Otro').trim();
       const tipo = ALLOWED_TIPOS.has(tipoRaw) ? tipoRaw : 'Otro';
       const esPrincipal =
-        body.es_principal_dni === '1' || body.es_principal_dni === 'true' || body.es_principal_dni === true ? 1 : 0;
+        personaId !== null &&
+        (body.es_principal_dni === '1' || body.es_principal_dni === 'true' || body.es_principal_dni === true)
+          ? 1
+          : 0;
 
-      if (!Number.isInteger(personaId) || personaId <= 0 || !titulo) {
+      if ((personaId === null && vehiculoId === null) || !titulo) {
         if (req.file) safeDeleteUpload('/uploads/' + req.file.filename);
-        res.status(422).json({ error: 'Persona y título del documento son obligatorios.' });
+        res.status(422).json({ error: 'Debes indicar una persona o vehículo y un título para el documento.' });
         return;
       }
 
@@ -1240,14 +1317,24 @@ async function startServer() {
         return;
       }
 
-      const personaExists = db.prepare('SELECT id FROM personas WHERE id = ?').get(personaId);
-      if (!personaExists) {
-        safeDeleteUpload('/uploads/' + req.file.filename);
-        res.status(404).json({ error: 'La persona seleccionada no existe.' });
-        return;
+      if (personaId !== null) {
+        const personaExists = db.prepare('SELECT id FROM personas WHERE id = ?').get(personaId);
+        if (!personaExists) {
+          safeDeleteUpload('/uploads/' + req.file.filename);
+          res.status(404).json({ error: 'La persona seleccionada no existe.' });
+          return;
+        }
+      }
+      if (vehiculoId !== null) {
+        const vehiculoExists = db.prepare('SELECT id FROM vehiculos WHERE id = ?').get(vehiculoId);
+        if (!vehiculoExists) {
+          safeDeleteUpload('/uploads/' + req.file.filename);
+          res.status(404).json({ error: 'El vehículo seleccionado no existe.' });
+          return;
+        }
       }
 
-      if (esPrincipal === 1) {
+      if (esPrincipal === 1 && personaId !== null) {
         db.prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?').run(personaId);
       }
 
@@ -1260,11 +1347,12 @@ async function startServer() {
       const archivoUrl = `/uploads/${req.file.filename}`;
       const result = db
         .prepare(`
-          INSERT INTO documentos (persona_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           personaId,
+          vehiculoId,
           titulo,
           tipo,
           esPrincipal,
@@ -1282,10 +1370,16 @@ async function startServer() {
           String(body.notas || '').trim()
         );
 
-      const created = db.prepare('SELECT * FROM documentos WHERE id = ?').get(result.lastInsertRowid) as Record<
-        string,
-        unknown
-      >;
+      const created = db
+        .prepare(`
+          SELECT d.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni,
+            v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
+          FROM documentos d
+          LEFT JOIN personas p ON p.id = d.persona_id
+          LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+          WHERE d.id = ?
+        `)
+        .get(result.lastInsertRowid) as Record<string, unknown>;
       res.status(201).json(toPublicDoc(created));
     }
   );
@@ -1309,7 +1403,16 @@ async function startServer() {
       'UPDATE documentos SET crop_x = ?, crop_y = ?, crop_w = ?, crop_h = ?, rotacion = ?, pagina_pdf = ?, preview_size = ? WHERE id = ?'
     ).run(cx, cy, cw, ch, rotacion, paginaPdf, previewSize, id);
 
-    const updated = db.prepare('SELECT * FROM documentos WHERE id = ?').get(id) as Record<string, unknown>;
+    const updated = db
+      .prepare(`
+        SELECT d.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni,
+          v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
+        FROM documentos d
+        LEFT JOIN personas p ON p.id = d.persona_id
+        LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+        WHERE d.id = ?
+      `)
+      .get(id) as Record<string, unknown>;
     res.json(toPublicDoc(updated));
   });
 
@@ -1322,28 +1425,36 @@ async function startServer() {
     const body = req.body || {};
     const titulo = String(body.titulo || '').trim();
     const tipo = ALLOWED_TIPOS.has(String(body.tipo || '')) ? String(body.tipo) : 'Otro';
-    const esPrincipal = body.es_principal_dni ? 1 : 0;
 
     if (!titulo) {
       res.status(422).json({ error: 'El título es obligatorio.' });
       return;
     }
 
-    const current = db.prepare('SELECT persona_id FROM documentos WHERE id = ?').get(id) as
-      | { persona_id: number }
+    const current = db.prepare('SELECT persona_id, vehiculo_id FROM documentos WHERE id = ?').get(id) as
+      | { persona_id: number | null; vehiculo_id: number | null }
       | undefined;
     if (!current) {
       res.status(404).json({ error: 'Documento no encontrado.' });
       return;
     }
 
-    if (esPrincipal === 1) {
+    const vehiculoId =
+      body.vehiculo_id !== undefined
+        ? body.vehiculo_id
+          ? Number(body.vehiculo_id)
+          : null
+        : current.vehiculo_id;
+    const esPrincipal = current.persona_id !== null && body.es_principal_dni ? 1 : 0;
+
+    if (esPrincipal === 1 && current.persona_id !== null) {
       db.prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?').run(current.persona_id);
     }
 
     db.prepare(
-      'UPDATE documentos SET titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, notas = ? WHERE id = ?'
+      'UPDATE documentos SET vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, notas = ? WHERE id = ?'
     ).run(
+      vehiculoId,
       titulo,
       tipo,
       esPrincipal,
@@ -1352,7 +1463,16 @@ async function startServer() {
       id
     );
 
-    const updated = db.prepare('SELECT * FROM documentos WHERE id = ?').get(id) as Record<string, unknown>;
+    const updated = db
+      .prepare(`
+        SELECT d.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni,
+          v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
+        FROM documentos d
+        LEFT JOIN personas p ON p.id = d.persona_id
+        LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+        WHERE d.id = ?
+      `)
+      .get(id) as Record<string, unknown>;
     res.json(toPublicDoc(updated));
   });
 
@@ -1379,7 +1499,8 @@ async function startServer() {
       SELECT v.*,
         p.nombre || ' ' || p.apellidos AS persona_nombre,
         p.dni AS persona_dni,
-        (SELECT COUNT(*) FROM multas m WHERE m.vehiculo_id = v.id) AS total_multas
+        (SELECT COUNT(*) FROM multas m WHERE m.vehiculo_id = v.id) AS total_multas,
+        (SELECT COUNT(*) FROM documentos d WHERE d.vehiculo_id = v.id) AS total_documentos
       FROM vehiculos v
       LEFT JOIN personas p ON p.id = v.persona_id
       WHERE 1=1
@@ -1393,6 +1514,54 @@ async function startServer() {
     }
     sql += ' ORDER BY v.matricula ASC';
     res.json(db.prepare(sql).all(...params));
+  });
+
+  app.get('/api/vehiculos/:id', requireAuth(), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const vehiculo = db
+      .prepare(`
+        SELECT v.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni
+        FROM vehiculos v
+        LEFT JOIN personas p ON p.id = v.persona_id
+        WHERE v.id = ?
+      `)
+      .get(id) as Record<string, unknown> | undefined;
+    if (!vehiculo) {
+      res.status(404).json({ error: 'Vehículo no encontrado' });
+      return;
+    }
+
+    const documentos = (
+      db
+        .prepare(`
+          SELECT d.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni,
+            v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
+          FROM documentos d
+          LEFT JOIN personas p ON p.id = d.persona_id
+          LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+          WHERE d.vehiculo_id = ?
+          ORDER BY d.id DESC
+        `)
+        .all(id) as Array<Record<string, unknown>>
+    ).map(toPublicDoc);
+
+    const multas = (
+      db
+        .prepare(`
+          SELECT m.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni
+          FROM multas m
+          INNER JOIN personas p ON p.id = m.persona_id
+          WHERE m.vehiculo_id = ?
+          ORDER BY m.fecha_infraccion DESC, m.id DESC
+        `)
+        .all(id) as Array<Record<string, unknown>>
+    ).map(toPublicMulta);
+
+    res.json({ ...vehiculo, documentos, multas });
   });
 
   app.post('/api/vehiculos', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
@@ -1496,6 +1665,15 @@ async function startServer() {
       res.status(400).json({ error: 'ID inválido' });
       return;
     }
+    // Eliminar documentos exclusivos del vehículo (sin persona asociada) para no dejar huérfanos
+    const orphanDocs = db
+      .prepare('SELECT id, archivo_url FROM documentos WHERE vehiculo_id = ? AND persona_id IS NULL')
+      .all(id) as Array<{ id: number; archivo_url: string }>;
+    for (const d of orphanDocs) {
+      safeDeleteUpload(d.archivo_url);
+      db.prepare('DELETE FROM documentos WHERE id = ?').run(d.id);
+    }
+
     db.prepare('DELETE FROM vehiculos WHERE id = ?').run(id);
     res.json({ deleted: true, id });
   });
