@@ -1,11 +1,5 @@
--- Esquema de base de datos MariaDB / MySQL para Ubuntu Server
--- Codificación UTF-8 completa, usuarios con roles y claves foráneas
-
-CREATE DATABASE IF NOT EXISTS expediente_db
-  CHARACTER SET utf8mb4
-  COLLATE utf8mb4_unicode_ci;
-
-USE expediente_db;
+-- Esquema MariaDB / MySQL para MDF (Ubuntu Server 26.04 LTS)
+-- Idempotente: conserva datos existentes si se vuelve a ejecutar
 
 CREATE TABLE IF NOT EXISTS usuarios (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -16,7 +10,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
   activo TINYINT(1) NOT NULL DEFAULT 1,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS sesiones (
   token_hash CHAR(64) PRIMARY KEY,
@@ -27,7 +21,16 @@ CREATE TABLE IF NOT EXISTS sesiones (
     FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
     ON DELETE CASCADE,
   INDEX idx_sesiones_exp (expires_at)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS login_intentos (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  ip_address VARCHAR(45) NOT NULL,
+  username VARCHAR(80) NOT NULL,
+  attempted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_login_ip_user (ip_address, username, attempted_at),
+  INDEX idx_login_ip (ip_address, attempted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS personas (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -50,7 +53,7 @@ CREATE TABLE IF NOT EXISTS personas (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_personas_apellidos (apellidos),
   INDEX idx_personas_dni (dni)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS documentos (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -76,7 +79,7 @@ CREATE TABLE IF NOT EXISTS documentos (
     ON DELETE CASCADE,
   INDEX idx_documentos_persona (persona_id),
   INDEX idx_documentos_tipo (tipo)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS vehiculos (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -97,7 +100,7 @@ CREATE TABLE IF NOT EXISTS vehiculos (
     ON DELETE SET NULL,
   INDEX idx_vehiculos_persona (persona_id),
   INDEX idx_vehiculos_matricula (matricula)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS multas (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -122,4 +125,4 @@ CREATE TABLE IF NOT EXISTS multas (
   INDEX idx_multas_persona (persona_id),
   INDEX idx_multas_vehiculo (vehiculo_id),
   INDEX idx_multas_estado (estado)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

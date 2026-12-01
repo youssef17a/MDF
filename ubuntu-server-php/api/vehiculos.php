@@ -1,35 +1,57 @@
 <?php
 declare(strict_types=1);
 
-require_once __DIR__ . '/../config/db.php';
+require_once dirname(__DIR__) . '/config/db.php';
 
 $pdo = get_db();
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$targetId = $routeId ?? (isset($_GET['id']) && ctype_digit((string) $_GET['id']) ? (int) $_GET['id'] : 0);
+
+const ESTADOS_VEHICULO = ['Activo', 'Baja temporal', 'Vendido'];
+
+function format_vehiculo_row(array $row): array
+{
+    $row['id'] = (int) $row['id'];
+    $row['persona_id'] = isset($row['persona_id']) && $row['persona_id'] !== null ? (int) $row['persona_id'] : null;
+    $row['anio'] = isset($row['anio']) && $row['anio'] !== null ? (int) $row['anio'] : null;
+    if (isset($row['total_multas'])) {
+        $row['total_multas'] = (int) $row['total_multas'];
+    }
+    return $row;
+}
 
 try {
     if ($method === 'GET') {
         require_auth($pdo, ['consulta', 'editor', 'admin']);
         $personaId = isset($_GET['persona_id']) ? (int) $_GET['persona_id'] : 0;
-        if ($personaId > 0) {
-            $stmt = $pdo->prepare('
-                SELECT v.*, CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre, p.dni AS persona_dni
-                FROM vehiculos v
-                LEFT JOIN personas p ON p.id = v.persona_id
-                WHERE v.persona_id = ?
-                ORDER BY v.id DESC
-            ');
-            $stmt->execute([$personaId]);
-            json_response($stmt->fetchAll());
-        }
+        $q = trim((string) ($_GET['q'] ?? ''));
 
-        $stmt = $pdo->query('
-            SELECT v.*, CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre, p.dni AS persona_dni,
+        $sql = '
+            SELECT v.*,
+                CONCAT(p.nombre, " ", p.apellidos) AS persona_nombre,
+                p.dni AS persona_dni,
                 (SELECT COUNT(*) FROM multas m WHERE m.vehiculo_id = v.id) AS total_multas
             FROM vehiculos v
             LEFT JOIN personas p ON p.id = v.persona_id
-            ORDER BY v.matricula ASC
-        ');
-        json_response($stmt->fetchAll());
+            WHERE 1=1
+        ';
+        $params = [];
+
+        if ($personaId > 0) {
+            $sql .= ' AND v.persona_id = ?';
+            $params[] = $personaId;
+        }
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $sql .= ' AND (v.matricula LIKE ? OR v.marca LIKE ? OR v.modelo LIKE ? OR v.bastidor LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ?)';
+            array_push($params, $like, $like, $like, $like, $like, $like);
+        }
+
+        $sql .= ' ORDER BY v.matricula ASC';
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = array_map('format_vehiculo_row', $stmt->fetchAll());
+        json_response($rows);
     }
 
     require_auth($pdo, ['editor', 'admin']);
@@ -41,14 +63,12 @@ try {
         $modelo = trim((string) ($data['modelo'] ?? ''));
 
         if ($matricula === '' || $marca === '' || $modelo === '') {
-            json_error('Matrícula, marca y modelo son obligatorios', 422);
+            json_error('Matrícula, marca y modelo son obligatorios.', 422);
         }
 
         $personaId = !empty($data['persona_id']) ? (int) $data['persona_id'] : null;
         $anio = !empty($data['anio']) ? (int) $data['anio'] : null;
-        $estado = in_array($data['estado'] ?? '', ['Activo', 'Baja temporal', 'Vendido'], true)
-            ? $data['estado']
-            : 'Activo';
+        $estado = in_array($data['estado'] ?? '', ESTADOS_VEHICULO, true) ? (string) $data['estado'] : 'Activo';
 
         $stmt = $pdo->prepare('
             INSERT INTO vehiculos (persona_id, matricula, marca, modelo, anio, color, bastidor, fecha_itv, seguro_compania, estado, notas)
@@ -62,7 +82,7 @@ try {
             $anio,
             trim((string) ($data['color'] ?? '')),
             strtoupper(trim((string) ($data['bastidor'] ?? ''))),
-            ($data['fecha_itv'] ?? '') !== '' ? $data['fecha_itv'] : null,
+            !empty($data['fecha_itv']) ? (string) $data['fecha_itv'] : null,
             trim((string) ($data['seguro_compania'] ?? '')),
             $estado,
             trim((string) ($data['notas'] ?? '')),
@@ -71,12 +91,11 @@ try {
         $newId = (int) $pdo->lastInsertId();
         $row = $pdo->prepare('SELECT * FROM vehiculos WHERE id = ?');
         $row->execute([$newId]);
-        json_response($row->fetch(), 201);
+        json_response(format_vehiculo_row($row->fetch()), 201);
     }
 
     if ($method === 'PUT') {
-        $id = (int) ($_GET['id'] ?? 0);
-        if ($id <= 0) {
+        if ($targetId <= 0) {
             json_error('ID inválido', 400);
         }
         $data = read_json_body();
@@ -85,14 +104,12 @@ try {
         $modelo = trim((string) ($data['modelo'] ?? ''));
 
         if ($matricula === '' || $marca === '' || $modelo === '') {
-            json_error('Matrícula, marca y modelo son obligatorios', 422);
+            json_error('Matrícula, marca y modelo son obligatorios.', 422);
         }
 
         $personaId = !empty($data['persona_id']) ? (int) $data['persona_id'] : null;
         $anio = !empty($data['anio']) ? (int) $data['anio'] : null;
-        $estado = in_array($data['estado'] ?? '', ['Activo', 'Baja temporal', 'Vendido'], true)
-            ? $data['estado']
-            : 'Activo';
+        $estado = in_array($data['estado'] ?? '', ESTADOS_VEHICULO, true) ? (string) $data['estado'] : 'Activo';
 
         $stmt = $pdo->prepare('
             UPDATE vehiculos
@@ -107,32 +124,35 @@ try {
             $anio,
             trim((string) ($data['color'] ?? '')),
             strtoupper(trim((string) ($data['bastidor'] ?? ''))),
-            ($data['fecha_itv'] ?? '') !== '' ? $data['fecha_itv'] : null,
+            !empty($data['fecha_itv']) ? (string) $data['fecha_itv'] : null,
             trim((string) ($data['seguro_compania'] ?? '')),
             $estado,
             trim((string) ($data['notas'] ?? '')),
-            $id,
+            $targetId,
         ]);
 
         $row = $pdo->prepare('SELECT * FROM vehiculos WHERE id = ?');
-        $row->execute([$id]);
-        json_response($row->fetch() ?: ['id' => $id]);
+        $row->execute([$targetId]);
+        $updated = $row->fetch();
+        if (!$updated) {
+            json_error('Vehículo no encontrado', 404);
+        }
+        json_response(format_vehiculo_row($updated));
     }
 
     if ($method === 'DELETE') {
-        $id = (int) ($_GET['id'] ?? 0);
-        if ($id <= 0) {
+        if ($targetId <= 0) {
             json_error('ID inválido', 400);
         }
         $stmt = $pdo->prepare('DELETE FROM vehiculos WHERE id = ?');
-        $stmt->execute([$id]);
-        json_response(['deleted' => true, 'id' => $id]);
+        $stmt->execute([$targetId]);
+        json_response(['deleted' => true, 'id' => $targetId]);
     }
 
     json_error('Método no permitido', 405);
 } catch (PDOException $e) {
     if ($e->getCode() === '23000') {
-        json_error('Ya existe un vehículo con esa matrícula', 409);
+        json_error('Ya existe un vehículo con esa matrícula.', 409);
     }
     json_error('Error de base de datos', 500);
 }

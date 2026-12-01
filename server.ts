@@ -112,6 +112,14 @@ db.exec(`
     FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
     FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
   );
+
+  CREATE TABLE IF NOT EXISTS login_intentos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip_address TEXT NOT NULL,
+    username TEXT NOT NULL,
+    attempted_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_login_intentos_ip_user ON login_intentos(ip_address, username, attempted_at);
 `);
 
 function ensureColumn(table: string, column: string, definition: string) {
@@ -553,11 +561,96 @@ function safeDeleteUpload(archivoUrl: string | null | undefined) {
   }
 }
 
+function toPublicDoc<T extends Record<string, unknown>>(row: T): T {
+  if (!row || typeof row !== 'object') return row;
+  return {
+    ...row,
+    archivo_url: `/api/files/documento/${row.id}`,
+  };
+}
+
+function toPublicMulta<T extends Record<string, unknown>>(row: T): T {
+  if (!row || typeof row !== 'object') return row;
+  return {
+    ...row,
+    archivo_url: row.archivo_url ? `/api/files/multa/${row.id}` : null,
+  };
+}
+
+function resolveStoredFile(archivoUrl: string | null | undefined): string | null {
+  if (!archivoUrl) return null;
+  if (archivoUrl.startsWith('/uploads/')) {
+    const filename = path.basename(archivoUrl.slice('/uploads/'.length));
+    const resolved = path.resolve(UPLOADS_DIR, filename);
+    if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+      return resolved;
+    }
+    return null;
+  }
+  if (archivoUrl.startsWith('/src/assets/images/')) {
+    const assetsDir = path.resolve(ROOT_DIR, 'src', 'assets', 'images');
+    const filename = path.basename(archivoUrl.slice('/src/assets/images/'.length));
+    const resolved = path.resolve(assetsDir, filename);
+    if (resolved.startsWith(assetsDir + path.sep) && fs.existsSync(resolved)) {
+      return resolved;
+    }
+    return null;
+  }
+  return null;
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  app.use('/uploads', express.static(UPLOADS_DIR, { fallthrough: false }));
+  // =========================================================================
+  // DESCARGA Y VISUALIZACIÓN PRIVADA DE ARCHIVOS (AUTENTICACIÓN OBLIGATORIA)
+  // =========================================================================
+  app.get('/api/files/documento/:id', requireAuth(), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const doc = db
+      .prepare('SELECT archivo_url, nombre_archivo, mime_type FROM documentos WHERE id = ?')
+      .get(id) as { archivo_url: string; nombre_archivo: string | null; mime_type: string | null } | undefined;
+    const filePath = resolveStoredFile(doc?.archivo_url);
+    if (!doc || !filePath) {
+      res.status(404).json({ error: 'Archivo no encontrado.' });
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (doc.mime_type) res.setHeader('Content-Type', doc.mime_type);
+    const disp = req.query.download === '1' ? 'attachment' : 'inline';
+    const safeName = (doc.nombre_archivo || 'documento').replace(/["\r\n]/g, '');
+    res.setHeader('Content-Disposition', `${disp}; filename="${safeName}"`);
+    res.sendFile(filePath);
+  });
+
+  app.get('/api/files/multa/:id', requireAuth(), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const multa = db
+      .prepare('SELECT archivo_url, nombre_archivo, mime_type FROM multas WHERE id = ?')
+      .get(id) as { archivo_url: string | null; nombre_archivo: string | null; mime_type: string | null } | undefined;
+    const filePath = resolveStoredFile(multa?.archivo_url);
+    if (!multa || !filePath) {
+      res.status(404).json({ error: 'Archivo de multa no encontrado.' });
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (multa.mime_type) res.setHeader('Content-Type', multa.mime_type);
+    const disp = req.query.download === '1' ? 'attachment' : 'inline';
+    const safeName = (multa.nombre_archivo || 'multa').replace(/["\r\n]/g, '');
+    res.setHeader('Content-Disposition', `${disp}; filename="${safeName}"`);
+    res.sendFile(filePath);
+  });
 
   // =========================================================================
   // AUTENTICACIÓN Y GESTIÓN DE CONTRASEÑAS
@@ -610,9 +703,34 @@ async function startServer() {
   app.post('/api/auth/login', (req: Request, res: Response) => {
     const username = String(req.body?.username || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
+    const clientIp = req.ip || req.socket.remoteAddress || '0.0.0.0';
 
     if (!username || !password) {
       res.status(422).json({ error: 'Introduce usuario y contraseña.' });
+      return;
+    }
+
+    // Limpiar intentos antiguos (>15 min) y comprobar bloqueo por fuerza bruta
+    db.prepare("DELETE FROM login_intentos WHERE attempted_at < datetime('now', '-15 minutes')").run();
+    const recentUserFails = (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM login_intentos WHERE ip_address = ? AND username = ? AND attempted_at >= datetime('now', '-15 minutes')"
+        )
+        .get(clientIp, username) as { c: number }
+    ).c;
+    const recentIpFails = (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM login_intentos WHERE ip_address = ? AND attempted_at >= datetime('now', '-15 minutes')"
+        )
+        .get(clientIp) as { c: number }
+    ).c;
+
+    if (recentUserFails >= 5 || recentIpFails >= 15) {
+      res.status(429).json({
+        error: 'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentarlo.',
+      });
       return;
     }
 
@@ -644,6 +762,7 @@ async function startServer() {
     }
 
     if (!row || row.activo !== 1) {
+      db.prepare('INSERT INTO login_intentos (ip_address, username) VALUES (?, ?)').run(clientIp, username);
       res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
       return;
     }
@@ -658,9 +777,12 @@ async function startServer() {
     }
 
     if (!valid) {
+      db.prepare('INSERT INTO login_intentos (ip_address, username) VALUES (?, ?)').run(clientIp, username);
       res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
       return;
     }
+
+    db.prepare('DELETE FROM login_intentos WHERE ip_address = ? AND username = ?').run(clientIp, username);
 
     const token = signToken(row.id);
     res.json({
@@ -843,16 +965,18 @@ async function startServer() {
       `)
       .get() as { total: number; pendientes: number };
 
-    const recientesMultas = db
-      .prepare(`
-        SELECT m.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni, v.matricula AS vehiculo_matricula
-        FROM multas m
-        INNER JOIN personas p ON p.id = m.persona_id
-        LEFT JOIN vehiculos v ON v.id = m.vehiculo_id
-        ORDER BY m.fecha_infraccion DESC, m.id DESC
-        LIMIT 6
-      `)
-      .all();
+    const recientesMultas = (
+      db
+        .prepare(`
+          SELECT m.*, p.nombre || ' ' || p.apellidos AS persona_nombre, p.dni AS persona_dni, v.matricula AS vehiculo_matricula
+          FROM multas m
+          INNER JOIN personas p ON p.id = m.persona_id
+          LEFT JOIN vehiculos v ON v.id = m.vehiculo_id
+          ORDER BY m.fecha_infraccion DESC, m.id DESC
+          LIMIT 6
+        `)
+        .all() as Array<Record<string, unknown>>
+    ).map(toPublicMulta);
 
     res.json({
       personas: personasCount,
@@ -876,7 +1000,7 @@ async function startServer() {
             (SELECT COUNT(*) FROM documentos d WHERE d.persona_id = p.id) AS total_documentos,
             (SELECT COUNT(*) FROM vehiculos v WHERE v.persona_id = p.id) AS total_vehiculos,
             (SELECT COUNT(*) FROM multas m WHERE m.persona_id = p.id) AS total_multas,
-            (SELECT d.archivo_url FROM documentos d WHERE d.persona_id = p.id AND (d.es_principal_dni = 1 OR d.tipo = 'DNI') ORDER BY d.es_principal_dni DESC, d.id ASC LIMIT 1) AS dni_preview_url
+            (SELECT '/api/files/documento/' || d.id FROM documentos d WHERE d.persona_id = p.id AND (d.es_principal_dni = 1 OR d.tipo = 'DNI') ORDER BY d.es_principal_dni DESC, d.id ASC LIMIT 1) AS dni_preview_url
           FROM personas p
           WHERE p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ? OR p.num_soporte LIKE ? OR p.telefono LIKE ? OR p.email LIKE ? OR p.ciudad LIKE ?
           ORDER BY p.apellidos ASC, p.nombre ASC
@@ -892,7 +1016,7 @@ async function startServer() {
           (SELECT COUNT(*) FROM documentos d WHERE d.persona_id = p.id) AS total_documentos,
           (SELECT COUNT(*) FROM vehiculos v WHERE v.persona_id = p.id) AS total_vehiculos,
           (SELECT COUNT(*) FROM multas m WHERE m.persona_id = p.id) AS total_multas,
-          (SELECT d.archivo_url FROM documentos d WHERE d.persona_id = p.id AND (d.es_principal_dni = 1 OR d.tipo = 'DNI') ORDER BY d.es_principal_dni DESC, d.id ASC LIMIT 1) AS dni_preview_url
+          (SELECT '/api/files/documento/' || d.id FROM documentos d WHERE d.persona_id = p.id AND (d.es_principal_dni = 1 OR d.tipo = 'DNI') ORDER BY d.es_principal_dni DESC, d.id ASC LIMIT 1) AS dni_preview_url
         FROM personas p
         ORDER BY p.apellidos ASC, p.nombre ASC
       `)
@@ -912,21 +1036,25 @@ async function startServer() {
       return;
     }
 
-    const documentos = db
-      .prepare('SELECT * FROM documentos WHERE persona_id = ? ORDER BY es_principal_dni DESC, id DESC')
-      .all(id);
+    const documentos = (
+      db
+        .prepare('SELECT * FROM documentos WHERE persona_id = ? ORDER BY es_principal_dni DESC, id DESC')
+        .all(id) as Array<Record<string, unknown>>
+    ).map(toPublicDoc);
 
     const vehiculos = db.prepare('SELECT * FROM vehiculos WHERE persona_id = ? ORDER BY id DESC').all(id);
 
-    const multas = db
-      .prepare(`
-        SELECT m.*, v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
-        FROM multas m
-        LEFT JOIN vehiculos v ON v.id = m.vehiculo_id
-        WHERE m.persona_id = ?
-        ORDER BY m.fecha_infraccion DESC, m.id DESC
-      `)
-      .all(id);
+    const multas = (
+      db
+        .prepare(`
+          SELECT m.*, v.matricula AS vehiculo_matricula, v.marca AS vehiculo_marca, v.modelo AS vehiculo_modelo
+          FROM multas m
+          LEFT JOIN vehiculos v ON v.id = m.vehiculo_id
+          WHERE m.persona_id = ?
+          ORDER BY m.fecha_infraccion DESC, m.id DESC
+        `)
+        .all(id) as Array<Record<string, unknown>>
+    ).map(toPublicMulta);
 
     res.json({ ...persona, documentos, vehiculos, multas });
   });
@@ -1084,7 +1212,8 @@ async function startServer() {
     }
 
     sql += ' ORDER BY d.es_principal_dni DESC, d.id DESC';
-    res.json(db.prepare(sql).all(...params));
+    const docs = (db.prepare(sql).all(...params) as Array<Record<string, unknown>>).map(toPublicDoc);
+    res.json(docs);
   });
 
   app.post(
@@ -1153,8 +1282,11 @@ async function startServer() {
           String(body.notas || '').trim()
         );
 
-      const created = db.prepare('SELECT * FROM documentos WHERE id = ?').get(result.lastInsertRowid);
-      res.status(201).json(created);
+      const created = db.prepare('SELECT * FROM documentos WHERE id = ?').get(result.lastInsertRowid) as Record<
+        string,
+        unknown
+      >;
+      res.status(201).json(toPublicDoc(created));
     }
   );
 
@@ -1177,8 +1309,8 @@ async function startServer() {
       'UPDATE documentos SET crop_x = ?, crop_y = ?, crop_w = ?, crop_h = ?, rotacion = ?, pagina_pdf = ?, preview_size = ? WHERE id = ?'
     ).run(cx, cy, cw, ch, rotacion, paginaPdf, previewSize, id);
 
-    const updated = db.prepare('SELECT * FROM documentos WHERE id = ?').get(id);
-    res.json(updated);
+    const updated = db.prepare('SELECT * FROM documentos WHERE id = ?').get(id) as Record<string, unknown>;
+    res.json(toPublicDoc(updated));
   });
 
   app.put('/api/documentos/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
@@ -1220,8 +1352,8 @@ async function startServer() {
       id
     );
 
-    const updated = db.prepare('SELECT * FROM documentos WHERE id = ?').get(id);
-    res.json(updated);
+    const updated = db.prepare('SELECT * FROM documentos WHERE id = ?').get(id) as Record<string, unknown>;
+    res.json(toPublicDoc(updated));
   });
 
   app.delete('/api/documentos/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
@@ -1401,7 +1533,8 @@ async function startServer() {
     }
 
     sql += ' ORDER BY m.fecha_infraccion DESC, m.id DESC';
-    res.json(db.prepare(sql).all(...params));
+    const rows = (db.prepare(sql).all(...params) as Array<Record<string, unknown>>).map(toPublicMulta);
+    res.json(rows);
   });
 
   app.post(
@@ -1444,8 +1577,11 @@ async function startServer() {
           String(body.notas || '').trim()
         );
 
-      const created = db.prepare('SELECT * FROM multas WHERE id = ?').get(result.lastInsertRowid);
-      res.status(201).json(created);
+      const created = db.prepare('SELECT * FROM multas WHERE id = ?').get(result.lastInsertRowid) as Record<
+        string,
+        unknown
+      >;
+      res.status(201).json(toPublicMulta(created));
     }
   );
 
@@ -1514,8 +1650,8 @@ async function startServer() {
         id
       );
 
-      const updated = db.prepare('SELECT * FROM multas WHERE id = ?').get(id);
-      res.json(updated);
+      const updated = db.prepare('SELECT * FROM multas WHERE id = ?').get(id) as Record<string, unknown>;
+      res.json(toPublicMulta(updated));
     }
   );
 
@@ -1527,8 +1663,8 @@ async function startServer() {
       return;
     }
     db.prepare('UPDATE multas SET estado = ? WHERE id = ?').run(estado, id);
-    const updated = db.prepare('SELECT * FROM multas WHERE id = ?').get(id);
-    res.json(updated);
+    const updated = db.prepare('SELECT * FROM multas WHERE id = ?').get(id) as Record<string, unknown>;
+    res.json(toPublicMulta(updated));
   });
 
   app.delete('/api/multas/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
@@ -1551,20 +1687,29 @@ async function startServer() {
   const kitFiles = [
     'install.sh',
     'schema.sql',
-    '.htaccess',
+    'config/config.example.php',
     'config/db.php',
+    'migrations/migrate.php',
+    'apache/mdf.conf',
+    'public/.htaccess',
+    'public/api.php',
+    'api/router.php',
     'api/auth.php',
+    'api/stats.php',
     'api/usuarios.php',
     'api/personas.php',
     'api/documentos.php',
     'api/vehiculos.php',
     'api/multas.php',
-    'index.php',
+    'api/files.php',
+    'api/system.php',
   ];
 
   app.get('/api/ubuntu-kit', requireAuth(['admin']), (_req: Request, res: Response) => {
     const files = kitFiles.map((rel) => {
-      const full = path.resolve(UBUNTU_KIT_DIR, rel);
+      const full = rel === 'install.sh'
+        ? path.resolve(ROOT_DIR, 'install.sh')
+        : path.resolve(UBUNTU_KIT_DIR, rel);
       const content = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
       return { path: rel, content };
     });

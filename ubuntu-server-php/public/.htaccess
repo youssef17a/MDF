@@ -1,0 +1,24 @@
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Conservar cabecera Authorization Bearer para PHP
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # Enrutar todas las llamadas /api/* al controlador PHP fuera del DocumentRoot
+    RewriteRule ^api(?:/.*)?$ api.php [L,QSA]
+
+    # Servir archivos estáticos reales (assets JS/CSS compilados)
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # SPA fallback a index.html (la interfaz completa de MDF)
+    RewriteRule ^ index.html [L]
+</IfModule>
+
+<FilesMatch "^\.(env|git|htaccess)">
+    Require all denied
+</FilesMatch>

@@ -13,6 +13,7 @@ import {
   Scissors,
   X,
 } from 'lucide-react';
+import { fetchAuthenticatedBlobUrl } from '../lib/api';
 import {
   autoTrimWhiteBorders,
   isPdfDocument,
@@ -147,8 +148,10 @@ export function DocumentCropViewer({
           setNaturalSize({ w: rendered.width, h: rendered.height });
           setSourceUrl(rendered.dataUrl);
         } else {
+          const blobUrl = await fetchAuthenticatedBlobUrl(activeDoc.archivo_url);
+          if (cancelled) return;
           setNumPages(1);
-          setSourceUrl(activeDoc.archivo_url);
+          setSourceUrl(blobUrl);
         }
       } catch (err) {
         if (!cancelled) {

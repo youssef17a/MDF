@@ -1,11 +1,11 @@
 <?php
 declare(strict_types=1);
 
-require_once __DIR__ . '/../config/db.php';
+require_once dirname(__DIR__) . '/config/db.php';
 
 $pdo = get_db();
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-$action = $_GET['action'] ?? '';
+$action = $routeAction ?? ($_GET['action'] ?? '');
 
 function issue_session(PDO $pdo, int $userId): string
 {
@@ -16,9 +16,18 @@ function issue_session(PDO $pdo, int $userId): string
     return $token;
 }
 
+function get_client_ip(): string
+{
+    $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+    return substr($ip, 0, 45);
+}
+
 if ($method === 'GET' && $action === 'status') {
     $count = (int) $pdo->query('SELECT COUNT(*) FROM usuarios')->fetchColumn();
-    json_response(['needsSetup' => $count === 0]);
+    json_response([
+        'needsSetup'     => $count === 0,
+        'hasEnvPasscode' => false,
+    ]);
 }
 
 if ($method === 'GET' && $action === 'me') {
@@ -29,7 +38,7 @@ if ($method === 'GET' && $action === 'me') {
 if ($method === 'POST' && $action === 'setup') {
     $count = (int) $pdo->query('SELECT COUNT(*) FROM usuarios')->fetchColumn();
     if ($count > 0) {
-        json_error('El administrador inicial ya fue configurado.', 403);
+        json_error('El administrador inicial ya fue creado. Inicia sesión.', 409);
     }
 
     $data = read_json_body();
@@ -37,19 +46,28 @@ if ($method === 'POST' && $action === 'setup') {
     $nombre = trim((string) ($data['nombre_completo'] ?? 'Administrador'));
     $password = (string) ($data['password'] ?? '');
 
-    if ($username === '' || strlen($password) < 6) {
-        json_error('Usuario obligatorio y contraseña de al menos 6 caracteres.', 422);
+    if ($username === '' || mb_strlen($username) < 3) {
+        json_error('El nombre de usuario debe tener al menos 3 caracteres.', 422);
+    }
+    if (strlen($password) < 6) {
+        json_error('La contraseña debe tener al menos 6 caracteres.', 422);
     }
 
-    $hash = password_hash($password, PASSWORD_DEFAULT);
+    $hash = hash_user_password($password);
     $stmt = $pdo->prepare('INSERT INTO usuarios (username, nombre_completo, password_hash, rol, activo) VALUES (?, ?, ?, "admin", 1)');
-    $stmt->execute([$username, $nombre, $hash]);
+    $stmt->execute([$username, $nombre !== '' ? $nombre : 'Administrador', $hash]);
+
     $userId = (int) $pdo->lastInsertId();
     $token = issue_session($pdo, $userId);
 
     json_response([
         'token' => $token,
-        'user'  => ['id' => $userId, 'username' => $username, 'nombre_completo' => $nombre, 'rol' => 'admin'],
+        'user'  => [
+            'id'              => $userId,
+            'username'        => $username,
+            'nombre_completo' => $nombre !== '' ? $nombre : 'Administrador',
+            'rol'             => 'admin',
+        ],
     ], 201);
 }
 
@@ -57,13 +75,53 @@ if ($method === 'POST' && $action === 'login') {
     $data = read_json_body();
     $username = strtolower(trim((string) ($data['username'] ?? '')));
     $password = (string) ($data['password'] ?? '');
+    $clientIp = get_client_ip();
 
-    $stmt = $pdo->prepare('SELECT * FROM usuarios WHERE username = ? AND activo = 1 LIMIT 1');
+    if ($username === '' || $password === '') {
+        json_error('Introduce usuario y contraseña.', 422);
+    }
+
+    // Limpiar intentos caducados (>15 min) y aplicar protección anti fuerza bruta
+    $pdo->exec('DELETE FROM login_intentos WHERE attempted_at < DATE_SUB(NOW(), INTERVAL 15 MINUTE)');
+
+    $checkUser = $pdo->prepare('
+        SELECT COUNT(*) FROM login_intentos
+        WHERE ip_address = ? AND username = ? AND attempted_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+    ');
+    $checkUser->execute([$clientIp, $username]);
+    $recentUserFails = (int) $checkUser->fetchColumn();
+
+    $checkIp = $pdo->prepare('
+        SELECT COUNT(*) FROM login_intentos
+        WHERE ip_address = ? AND attempted_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+    ');
+    $checkIp->execute([$clientIp]);
+    $recentIpFails = (int) $checkIp->fetchColumn();
+
+    if ($recentUserFails >= 5 || $recentIpFails >= 15) {
+        json_error('Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentarlo.', 429);
+    }
+
+    $stmt = $pdo->prepare('SELECT id, username, nombre_completo, password_hash, rol, activo FROM usuarios WHERE username = ? LIMIT 1');
     $stmt->execute([$username]);
     $user = $stmt->fetch();
 
-    if (!$user || !password_verify($password, $user['password_hash'])) {
+    if (!$user || (int) $user['activo'] !== 1 || !password_verify($password, (string) $user['password_hash'])) {
+        $log = $pdo->prepare('INSERT INTO login_intentos (ip_address, username) VALUES (?, ?)');
+        $log->execute([$clientIp, substr($username, 0, 80)]);
         json_error('Usuario o contraseña incorrectos.', 401);
+    }
+
+    // Limpiar intentos previos al autenticar correctamente
+    $clr = $pdo->prepare('DELETE FROM login_intentos WHERE ip_address = ? AND username = ?');
+    $clr->execute([$clientIp, $username]);
+
+    // Actualizar hash a Argon2id si se usaba un algoritmo anterior
+    $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT;
+    if (password_needs_rehash((string) $user['password_hash'], $algo)) {
+        $rehash = hash_user_password($password);
+        $upd = $pdo->prepare('UPDATE usuarios SET password_hash = ? WHERE id = ?');
+        $upd->execute([$rehash, (int) $user['id']]);
     }
 
     $token = issue_session($pdo, (int) $user['id']);
@@ -92,11 +150,11 @@ if ($method === 'POST' && $action === 'change-password') {
     $stmt->execute([$user['id']]);
     $row = $stmt->fetch();
 
-    if (!$row || !password_verify($current, $row['password_hash'])) {
+    if (!$row || !password_verify($current, (string) $row['password_hash'])) {
         json_error('La contraseña actual no es correcta.', 401);
     }
 
-    $newHash = password_hash($next, PASSWORD_DEFAULT);
+    $newHash = hash_user_password($next);
     $upd = $pdo->prepare('UPDATE usuarios SET password_hash = ? WHERE id = ?');
     $upd->execute([$newHash, $user['id']]);
 

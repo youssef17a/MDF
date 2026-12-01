@@ -12,6 +12,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { downloadAuthenticatedFile, fetchAuthenticatedBlobUrl } from '../lib/api';
 import {
   autoTrimWhiteBorders,
   isPdfDocument,
@@ -143,8 +144,10 @@ export function DocumentLightboxModal({
           setNumPages(pdfPage.numPages);
           setSourceUrl(pdfPage.dataUrl);
         } else {
+          const blobUrl = await fetchAuthenticatedBlobUrl(documento.archivo_url);
+          if (cancelled) return;
           setNumPages(1);
-          setSourceUrl(documento.archivo_url);
+          setSourceUrl(blobUrl);
         }
       } catch (err) {
         if (!cancelled) {
@@ -514,13 +517,18 @@ export function DocumentLightboxModal({
           ) : error ? (
             <div className="p-6 rounded-xl border border-red-500/30 bg-[#121216] text-center space-y-3">
               <p className="text-sm text-red-300">{error}</p>
-              <a
-                href={documento.archivo_url}
-                download={documento.nombre_archivo || undefined}
+              <button
+                type="button"
+                onClick={() =>
+                  downloadAuthenticatedFile(
+                    documento.archivo_url,
+                    documento.nombre_archivo || documento.titulo
+                  )
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-xs text-white"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> Descargar original
-              </a>
+              </button>
             </div>
           ) : (
             <div

@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { fetchAuthenticatedBlobUrl } from './api';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -20,7 +21,8 @@ export async function renderPdfPageToDataUrl(
   const cached = pdfPageCache.get(cacheKey);
   if (cached) return cached;
 
-  const loadingTask = pdfjsLib.getDocument({ url });
+  const resolvedUrl = await fetchAuthenticatedBlobUrl(url);
+  const loadingTask = pdfjsLib.getDocument({ url: resolvedUrl });
   const pdf = await loadingTask.promise;
   const safePage = Math.max(1, Math.min(pdf.numPages, pageNumber));
   const page = await pdf.getPage(safePage);
@@ -48,13 +50,14 @@ export async function renderPdfPageToDataUrl(
   return result;
 }
 
-export function loadImage(src: string): Promise<HTMLImageElement> {
+export async function loadImage(src: string): Promise<HTMLImageElement> {
+  const resolvedSrc = await fetchAuthenticatedBlobUrl(src);
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('No se pudo cargar la imagen'));
-    img.src = src;
+    img.src = resolvedSrc;
   });
 }
 

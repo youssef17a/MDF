@@ -1,13 +1,26 @@
 // Almacenamiento de token estrictamente en memoria (nunca en localStorage/sessionStorage)
 let memoryToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+const blobUrlCache = new Map<string, string>();
+const blobInflight = new Map<string, Promise<string>>();
 
 export function setAuthToken(token: string | null) {
   memoryToken = token;
+  if (!token) {
+    clearAuthFileCache();
+  }
 }
 
 export function getAuthToken(): string | null {
   return memoryToken;
+}
+
+export function clearAuthFileCache() {
+  for (const blobUrl of blobUrlCache.values()) {
+    URL.revokeObjectURL(blobUrl);
+  }
+  blobUrlCache.clear();
+  blobInflight.clear();
 }
 
 export function setUnauthorizedHandler(handler: (() => void) | null) {
@@ -41,4 +54,48 @@ export async function apiJson<T>(input: string, init: RequestInit = {}): Promise
     throw new Error((data as { error?: string }).error || 'Error en la petición');
   }
   return data as T;
+}
+
+export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
+  if (!url) return '';
+  if (url.startsWith('blob:') || url.startsWith('data:')) {
+    return url;
+  }
+  const cached = blobUrlCache.get(url);
+  if (cached) return cached;
+
+  const existing = blobInflight.get(url);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const res = await apiFetch(url);
+    if (!res.ok) {
+      throw new Error(`No se pudo cargar el archivo (${res.status})`);
+    }
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    blobUrlCache.set(url, objUrl);
+    return objUrl;
+  })().finally(() => {
+    blobInflight.delete(url);
+  });
+
+  blobInflight.set(url, task);
+  return task;
+}
+
+export async function downloadAuthenticatedFile(url: string, filename?: string | null) {
+  const res = await apiFetch(url);
+  if (!res.ok) {
+    throw new Error('No se pudo descargar el archivo');
+  }
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename || 'documento';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
 }
