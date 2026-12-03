@@ -177,14 +177,16 @@ CREATE TABLE IF NOT EXISTS smtp_config (
   recipients TEXT NULL,
   days_before SMALLINT UNSIGNED NOT NULL DEFAULT 7,
   send_on_expiry_day TINYINT(1) NOT NULL DEFAULT 1,
+  notify_affected_person TINYINT(1) NOT NULL DEFAULT 1,
+  notify_birthdays TINYINT(1) NOT NULL DEFAULT 1,
   last_run_at DATETIME NULL,
   last_status VARCHAR(40) NULL,
   last_message TEXT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day)
-VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1);
+INSERT IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day, notify_affected_person, notify_birthdays)
+VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1, 1, 1);
 
 CREATE TABLE IF NOT EXISTS notificaciones_enviadas (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

@@ -13,6 +13,10 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function isValidEmailAddress(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
 function getSmtpCipherKey(dataDir: string): Buffer {
   const envKey = process.env.SMTP_ENCRYPTION_KEY?.trim();
   if (envKey) {
@@ -76,26 +80,30 @@ export interface ExpirationItem {
   avisar_dias_antes: number;
   persona_id: number | null;
   persona_nombre: string | null;
+  persona_email: string | null;
   vehiculo_id: number | null;
   vehiculo_matricula: string | null;
   documento_id: number | null;
   recordatorio_id: number | null;
 }
 
+export interface BirthdayItem {
+  persona_id: number;
+  persona_nombre: string;
+  persona_email: string | null;
+  parentesco: string;
+  fecha: string;
+  dias_restantes: number;
+  cumple_anios: number;
+}
+
 export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 7) {
   const items: ExpirationItem[] = [];
-  const birthdays: Array<{
-    persona_id: number;
-    persona_nombre: string;
-    parentesco: string;
-    fecha: string;
-    dias_restantes: number;
-    cumple_anios: number;
-  }> = [];
+  const birthdays: BirthdayItem[] = [];
 
   const personas = db
     .prepare(
-      'SELECT id, nombre, apellidos, parentesco, dni, fecha_nacimiento, fecha_validez, pasaporte_num, pasaporte_validez, carnet_validez FROM personas ORDER BY apellidos ASC, nombre ASC'
+      'SELECT id, nombre, apellidos, parentesco, dni, email, fecha_nacimiento, fecha_validez, pasaporte_num, pasaporte_validez, carnet_validez FROM personas ORDER BY apellidos ASC, nombre ASC'
     )
     .all() as Array<Record<string, unknown>>;
 
@@ -105,6 +113,8 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
   for (const p of personas) {
     const pid = Number(p.id);
     const fullName = `${p.nombre || ''} ${p.apellidos || ''}`.trim();
+    const pEmail = String(p.email || '').trim() || null;
+
     const checks = [
       {
         sub: 'dni',
@@ -138,6 +148,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
           avisar_dias_antes: defaultAdvanceDays,
           persona_id: pid,
           persona_nombre: fullName,
+          persona_email: pEmail,
           vehiculo_id: null,
           vehiculo_matricula: null,
           documento_id: null,
@@ -160,6 +171,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
           birthdays.push({
             persona_id: pid,
             persona_nombre: fullName,
+            persona_email: pEmail,
             parentesco: String(p.parentesco || ''),
             fecha: `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}`,
             dias_restantes: bDays,
@@ -173,7 +185,8 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
   const vehiculos = db
     .prepare(`
       SELECT v.id, v.persona_id, v.matricula, v.marca, v.modelo, v.fecha_itv, v.fecha_seguro, v.seguro_compania, v.estado,
-             p.nombre || ' ' || p.apellidos AS persona_nombre
+             p.nombre || ' ' || p.apellidos AS persona_nombre,
+             p.email AS persona_email
       FROM vehiculos v
       LEFT JOIN personas p ON p.id = v.persona_id
       WHERE v.estado != 'Vendido'
@@ -183,6 +196,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
   for (const v of vehiculos) {
     const vid = Number(v.id);
     const pid = v.persona_id !== null ? Number(v.persona_id) : null;
+    const pEmail = String(v.persona_email || '').trim() || null;
     const vehDesc = `${v.matricula} (${v.marca} ${v.modelo})`.trim();
 
     const itvDays = computeDaysDiff(v.fecha_itv as string | null);
@@ -196,6 +210,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
         avisar_dias_antes: defaultAdvanceDays,
         persona_id: pid,
         persona_nombre: (v.persona_nombre as string | null) || null,
+        persona_email: pEmail,
         vehiculo_id: vid,
         vehiculo_matricula: String(v.matricula),
         documento_id: null,
@@ -214,6 +229,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
         avisar_dias_antes: defaultAdvanceDays,
         persona_id: pid,
         persona_nombre: (v.persona_nombre as string | null) || null,
+        persona_email: pEmail,
         vehiculo_id: vid,
         vehiculo_matricula: String(v.matricula),
         documento_id: null,
@@ -224,12 +240,16 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
 
   const docs = db
     .prepare(`
-      SELECT d.id, d.persona_id, d.vehiculo_id, d.titulo, d.tipo, d.fecha_caducidad,
-             p.nombre || ' ' || p.apellidos AS persona_nombre,
+      SELECT d.id,
+             COALESCE(d.persona_id, v.persona_id) AS resolved_persona_id,
+             d.vehiculo_id, d.titulo, d.tipo, d.fecha_caducidad,
+             COALESCE(p.nombre || ' ' || p.apellidos, vp.nombre || ' ' || vp.apellidos) AS persona_nombre,
+             COALESCE(NULLIF(TRIM(p.email), ''), NULLIF(TRIM(vp.email), '')) AS persona_email,
              v.matricula AS vehiculo_matricula
       FROM documentos d
       LEFT JOIN personas p ON p.id = d.persona_id
       LEFT JOIN vehiculos v ON v.id = d.vehiculo_id
+      LEFT JOIN personas vp ON vp.id = v.persona_id
       WHERE d.fecha_caducidad IS NOT NULL AND TRIM(d.fecha_caducidad) != ''
     `)
     .all() as Array<Record<string, unknown>>;
@@ -246,8 +266,9 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
         fecha_objetivo: String(d.fecha_caducidad).slice(0, 10),
         dias_restantes: docDays,
         avisar_dias_antes: defaultAdvanceDays,
-        persona_id: d.persona_id !== null ? Number(d.persona_id) : null,
+        persona_id: d.resolved_persona_id !== null ? Number(d.resolved_persona_id) : null,
         persona_nombre: (d.persona_nombre as string | null) || null,
+        persona_email: String(d.persona_email || '').trim() || null,
         vehiculo_id: d.vehiculo_id !== null ? Number(d.vehiculo_id) : null,
         vehiculo_matricula: (d.vehiculo_matricula as string | null) || null,
         documento_id: did,
@@ -258,10 +279,15 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
 
   const recs = db
     .prepare(`
-      SELECT r.*, p.nombre || ' ' || p.apellidos AS persona_nombre, v.matricula AS vehiculo_matricula
+      SELECT r.*,
+             COALESCE(r.persona_id, v.persona_id) AS resolved_persona_id,
+             COALESCE(p.nombre || ' ' || p.apellidos, vp.nombre || ' ' || vp.apellidos) AS persona_nombre,
+             COALESCE(NULLIF(TRIM(p.email), ''), NULLIF(TRIM(vp.email), '')) AS persona_email,
+             v.matricula AS vehiculo_matricula
       FROM recordatorios r
       LEFT JOIN personas p ON p.id = r.persona_id
       LEFT JOIN vehiculos v ON v.id = r.vehiculo_id
+      LEFT JOIN personas vp ON vp.id = v.persona_id
       WHERE r.completado = 0
     `)
     .all() as Array<Record<string, unknown>>;
@@ -277,8 +303,9 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
         fecha_objetivo: String(r.fecha_vencimiento).slice(0, 10),
         dias_restantes: recDays,
         avisar_dias_antes: Math.max(1, Number(r.avisar_dias_antes ?? defaultAdvanceDays)),
-        persona_id: r.persona_id !== null ? Number(r.persona_id) : null,
+        persona_id: r.resolved_persona_id !== null ? Number(r.resolved_persona_id) : null,
         persona_nombre: (r.persona_nombre as string | null) || null,
+        persona_email: String(r.persona_email || '').trim() || null,
         vehiculo_id: r.vehiculo_id !== null ? Number(r.vehiculo_id) : null,
         vehiculo_matricula: (r.vehiculo_matricula as string | null) || null,
         documento_id: null,
@@ -315,11 +342,64 @@ export function getSmtpSettingsRow(db: DatabaseSync): Record<string, unknown> {
   let row = db.prepare('SELECT * FROM smtp_config WHERE id = 1').get() as Record<string, unknown> | undefined;
   if (!row) {
     db.prepare(
-      "INSERT OR IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day) VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1)"
+      "INSERT OR IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day, notify_affected_person, notify_birthdays) VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1, 1, 1)"
     ).run();
     row = db.prepare('SELECT * FROM smtp_config WHERE id = 1').get() as Record<string, unknown>;
   }
   return row;
+}
+
+function buildExpirationsEmailContent(
+  items: ExpirationItem[],
+  birthdays: BirthdayItem[],
+  headline: string,
+  intro: string
+): { textBody: string; htmlBody: string } {
+  const textLines = [
+    `MDF — Archivo Familiar: ${headline}`,
+    '==============================================================',
+    '',
+    intro,
+    '',
+  ];
+
+  const htmlRows = items
+    .map((it) => {
+      const d = it.dias_restantes;
+      const statusTxt =
+        d < 0 ? `Caducado hace ${Math.abs(d)} días` : d === 0 ? 'CADUCA HOY' : `Caduca en ${d} días`;
+      textLines.push(`• [${it.tipo}] ${it.titulo} — Fecha: ${it.fecha_objetivo} (${statusTxt})`);
+      const badgeColor = d <= 0 ? '#dc2626' : '#d97706';
+      return `<tr><td style="padding:10px 12px;border-bottom:1px solid #27272a;color:#f4f4f5;font-size:13px;"><strong>${escapeHtml(it.titulo)}</strong><br><span style="color:#a1a1aa;font-size:12px;">${escapeHtml(it.tipo)}</span></td><td style="padding:10px 12px;border-bottom:1px solid #27272a;color:#e4e4d7;font-family:monospace;font-size:13px;white-space:nowrap;">${escapeHtml(it.fecha_objetivo)}</td><td style="padding:10px 12px;border-bottom:1px solid #27272a;font-size:12px;font-weight:600;color:${badgeColor};white-space:nowrap;">${escapeHtml(statusTxt)}</td></tr>`;
+    })
+    .join('');
+
+  let bdayHtml = '';
+  if (birthdays.length > 0) {
+    textLines.push('', 'Próximos cumpleaños familiares:');
+    const bRows = birthdays
+      .map((b) => {
+        const bStatus = b.dias_restantes === 0 ? '¡ES HOY!' : `En ${b.dias_restantes} días`;
+        const par = b.parentesco ? ` (${b.parentesco})` : '';
+        textLines.push(
+          `• Cumpleaños de ${b.persona_nombre}${par} — ${b.fecha} (cumple ${b.cumple_anios} años, ${bStatus})`
+        );
+        return `<tr><td style="padding:10px 12px;border-bottom:1px solid #27272a;color:#f4f4f5;font-size:13px;"><strong>${escapeHtml(b.persona_nombre)}</strong>${escapeHtml(par)}<br><span style="color:#a1a1aa;font-size:12px;">Cumple ${b.cumple_anios} años</span></td><td style="padding:10px 12px;border-bottom:1px solid #27272a;color:#e4e4d7;font-family:monospace;font-size:13px;white-space:nowrap;">${escapeHtml(b.fecha)}</td><td style="padding:10px 12px;border-bottom:1px solid #27272a;font-size:12px;font-weight:600;color:#10b981;white-space:nowrap;">${escapeHtml(bStatus)}</td></tr>`;
+      })
+      .join('');
+    bdayHtml = `<h2 style="margin:20px 0 10px;color:#34d399;font-size:15px;">Próximos cumpleaños familiares</h2><table style="width:100%;border-collapse:collapse;background:#09090B;border:1px solid #27272a;border-radius:8px;"><thead><tr style="background:#18181b;text-align:left;"><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Familiar</th><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Fecha</th><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Aviso</th></tr></thead><tbody>${bRows}</tbody></table>`;
+  }
+
+  textLines.push('', 'Accede a MDF para revisar o renovar los registros correspondientes.');
+
+  const expTableHtml =
+    items.length > 0
+      ? `<table style="width:100%;border-collapse:collapse;background:#09090B;border:1px solid #27272a;border-radius:8px;"><thead><tr style="background:#18181b;text-align:left;"><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Concepto</th><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Fecha</th><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Estado</th></tr></thead><tbody>${htmlRows}</tbody></table>`
+      : '';
+
+  const htmlBody = `<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#09090B;font-family:Arial,sans-serif;color:#f4f4f5;"><div style="max-width:640px;margin:0 auto;background:#121216;border:1px solid #27272a;border-radius:12px;overflow:hidden;"><div style="background:#dc2626;padding:18px 24px;"><h1 style="margin:0;color:#ffffff;font-size:18px;">${escapeHtml(headline)}</h1></div><div style="padding:20px 24px;"><p style="margin:0 0 16px;color:#d4d4d8;font-size:14px;">${escapeHtml(intro)}</p>${expTableHtml}${bdayHtml}<p style="margin:18px 0 0;color:#71717a;font-size:12px;">Mensaje automático generado por tu servidor MDF — Archivo Familiar.</p></div></div></body></html>`;
+
+  return { textBody: textLines.join('\n'), htmlBody };
 }
 
 export async function dispatchDueReminders(db: DatabaseSync, dataDir: string, force = false) {
@@ -330,7 +410,11 @@ export async function dispatchDueReminders(db: DatabaseSync, dataDir: string, fo
   }
 
   const daysBefore = Math.max(1, Math.min(90, Number(cfg.days_before ?? 7)));
-  const sendOnDueDay = Number(cfg.send_on_expiry_day ?? 1) === 1;
+  const sendOnDueDay = cfg.send_on_expiry_day === undefined || Number(cfg.send_on_expiry_day) === 1;
+  const notifyAffectedPerson =
+    cfg.notify_affected_person === undefined || Number(cfg.notify_affected_person) === 1;
+  const notifyBirthdays = cfg.notify_birthdays === undefined || Number(cfg.notify_birthdays) === 1;
+
   const recipients = String(cfg.recipients || '')
     .split(',')
     .map((s) => s.trim())
@@ -344,6 +428,8 @@ export async function dispatchDueReminders(db: DatabaseSync, dataDir: string, fo
 
   const data = collectFamilyExpirations(db, daysBefore);
   const toNotify: Array<ExpirationItem & { milestone: string }> = [];
+  const birthdaysToNotify: Array<BirthdayItem & { key: string; milestone: string }> = [];
+
   const checkStmt = db.prepare(
     'SELECT id FROM notificaciones_enviadas WHERE item_key = ? AND target_date = ? AND milestone = ? LIMIT 1'
   );
@@ -368,66 +454,132 @@ export async function dispatchDueReminders(db: DatabaseSync, dataDir: string, fo
     toNotify.push({ ...item, milestone });
   }
 
-  if (toNotify.length === 0) {
-    db.prepare(
-      "UPDATE smtp_config SET last_run_at = datetime('now'), last_status = ?, last_message = ? WHERE id = 1"
-    ).run('ok', 'Comprobado: no hay vencimientos pendientes de notificar.');
-    return { ok: true, checked: data.items.length, sentCount: 0, itemsSent: [] };
+  if (notifyBirthdays) {
+    for (const b of data.birthdays) {
+      let milestone: string | null = null;
+      if (b.dias_restantes === 0 && sendOnDueDay) {
+        milestone = 'due_day';
+      } else if (b.dias_restantes >= 0 && b.dias_restantes <= daysBefore) {
+        milestone = 'advance';
+      }
+      if (!milestone) continue;
+      const bKey = `cumpleanos:${b.persona_id}`;
+      if (!force && checkStmt.get(bKey, b.fecha, milestone)) {
+        continue;
+      }
+      birthdaysToNotify.push({ ...b, key: bKey, milestone });
+    }
   }
 
-  const textLines = [
-    'MDF — Archivo Familiar: Recordatorio de próximos vencimientos',
-    '==============================================================',
-    '',
-  ];
-  const htmlRows = toNotify
-    .map((it) => {
-      const d = it.dias_restantes;
-      const statusTxt =
-        d < 0 ? `Caducado hace ${Math.abs(d)} días` : d === 0 ? 'CADUCA HOY' : `Caduca en ${d} días`;
-      textLines.push(`• [${it.tipo}] ${it.titulo} — Fecha: ${it.fecha_objetivo} (${statusTxt})`);
-      const badgeColor = d <= 0 ? '#dc2626' : '#d97706';
-      return `<tr><td style="padding:10px 12px;border-bottom:1px solid #27272a;color:#f4f4f5;font-size:13px;"><strong>${escapeHtml(it.titulo)}</strong><br><span style="color:#a1a1aa;font-size:12px;">${escapeHtml(it.tipo)}</span></td><td style="padding:10px 12px;border-bottom:1px solid #27272a;color:#e4e4d7;font-family:monospace;font-size:13px;white-space:nowrap;">${escapeHtml(it.fecha_objetivo)}</td><td style="padding:10px 12px;border-bottom:1px solid #27272a;font-size:12px;font-weight:600;color:${badgeColor};white-space:nowrap;">${escapeHtml(statusTxt)}</td></tr>`;
-    })
-    .join('');
+  const totalEvents = toNotify.length + birthdaysToNotify.length;
+  if (totalEvents === 0) {
+    db.prepare(
+      "UPDATE smtp_config SET last_run_at = datetime('now'), last_status = ?, last_message = ? WHERE id = 1"
+    ).run('ok', 'Comprobado: no hay vencimientos ni cumpleaños pendientes de notificar.');
+    return {
+      ok: true,
+      checked: data.items.length,
+      sentCount: 0,
+      itemsSent: [],
+      birthdaysSent: [],
+      personalEmailsSent: [],
+    };
+  }
 
-  textLines.push('', 'Accede a MDF para revisar o renovar los documentos correspondientes.');
+  const smtpPayload = {
+    host: String(cfg.host),
+    port: Number(cfg.port || 587),
+    encryption: (String(cfg.encryption || 'tls') as 'tls' | 'ssl' | 'none') || 'tls',
+    username: String(cfg.username || ''),
+    password: decryptSmtpSecret(cfg.password_enc as string | null, dataDir),
+    from_email: String(cfg.from_email),
+    from_name: String(cfg.from_name || 'MDF — Archivo Familiar'),
+  };
 
-  const htmlBody = `<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#09090B;font-family:Arial,sans-serif;color:#f4f4f5;"><div style="max-width:640px;margin:0 auto;background:#121216;border:1px solid #27272a;border-radius:12px;overflow:hidden;"><div style="background:#dc2626;padding:18px 24px;"><h1 style="margin:0;color:#ffffff;font-size:18px;">MDF — Recordatorios Familiares</h1></div><div style="padding:20px 24px;"><p style="margin:0 0 16px;color:#d4d4d8;font-size:14px;">Tienes <strong>${toNotify.length}</strong> aviso(s) próximo(s) a vencer o que requieren atención:</p><table style="width:100%;border-collapse:collapse;background:#09090B;border:1px solid #27272a;border-radius:8px;"><thead><tr style="background:#18181b;text-align:left;"><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Concepto</th><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Fecha</th><th style="padding:10px 12px;color:#a1a1aa;font-size:12px;">Estado</th></tr></thead><tbody>${htmlRows}</tbody></table><p style="margin:18px 0 0;color:#71717a;font-size:12px;">Mensaje automático generado por tu servidor MDF.</p></div></div></body></html>`;
+  const personalEmailsSent: Array<{ email: string; nombre: string; count: number }> = [];
 
   try {
-    await sendSmtpEmail(
-      {
-        host: String(cfg.host),
-        port: Number(cfg.port || 587),
-        encryption: (String(cfg.encryption || 'tls') as 'tls' | 'ssl' | 'none') || 'tls',
-        username: String(cfg.username || ''),
-        password: decryptSmtpSecret(cfg.password_enc as string | null, dataDir),
-        from_email: String(cfg.from_email),
-        from_name: String(cfg.from_name || 'MDF — Archivo Familiar'),
-      },
-      recipients,
-      `MDF Aviso: ${toNotify.length} vencimiento(s) próximo(s)`,
-      textLines.join('\n'),
-      htmlBody
+    // 1. Resumen general completo a Destinatarios de alertas
+    const subjectParts: string[] = [];
+    if (toNotify.length > 0) subjectParts.push(`${toNotify.length} vencimiento(s)`);
+    if (birthdaysToNotify.length > 0) subjectParts.push(`${birthdaysToNotify.length} cumpleaños`);
+    const subject = `MDF Aviso: ${subjectParts.join(' y ')} próximo(s)`;
+    const intro = `Resumen familiar MDF con ${toNotify.length} vencimiento(s) y ${birthdaysToNotify.length} cumpleaños próximo(s):`;
+    const { textBody, htmlBody } = buildExpirationsEmailContent(
+      toNotify,
+      birthdaysToNotify,
+      'MDF — Recordatorios Familiares',
+      intro
     );
 
+    await sendSmtpEmail(smtpPayload, recipients, subject, textBody, htmlBody);
+
+    // 2. Aviso individual privado a cada persona afectada que tenga correo propio
+    if (notifyAffectedPerson && toNotify.length > 0) {
+      const generalLower = new Set(recipients.map((r) => r.trim().toLowerCase()));
+      const grouped = new Map<
+        string,
+        { email: string; nombre: string; items: Array<ExpirationItem & { milestone: string }> }
+      >();
+
+      for (const it of toNotify) {
+        const email = String(it.persona_email || '').trim();
+        if (!email || !isValidEmailAddress(email)) continue;
+        const emailLower = email.toLowerCase();
+        if (generalLower.has(emailLower)) {
+          continue; // Ya incluido en el resumen general enviado a su dirección
+        }
+        const entry = grouped.get(emailLower) || {
+          email,
+          nombre: it.persona_nombre || 'Familiar',
+          items: [],
+        };
+        entry.items.push(it);
+        grouped.set(emailLower, entry);
+      }
+
+      for (const group of grouped.values()) {
+        const pCount = group.items.length;
+        const pSubject = `MDF Aviso personal (${group.nombre}): ${pCount} documento(s) o trámite(s) por caducar`;
+        const pIntro = `Hola ${group.nombre}, te recordamos que tienes ${pCount} elemento(s) próximo(s) a caducar en tu ficha de MDF:`;
+        const { textBody: pText, htmlBody: pHtml } = buildExpirationsEmailContent(
+          group.items,
+          [],
+          'MDF — Aviso Personal',
+          pIntro
+        );
+        await sendSmtpEmail(smtpPayload, [group.email], pSubject, pText, pHtml);
+        personalEmailsSent.push({ email: group.email, nombre: group.nombre, count: pCount });
+      }
+    }
+
+    // 3. Registrar notificaciones enviadas
     const ins = db.prepare(
       'INSERT OR IGNORE INTO notificaciones_enviadas (item_key, target_date, milestone) VALUES (?, ?, ?)'
     );
     for (const it of toNotify) {
       ins.run(it.key, it.fecha_objetivo, it.milestone);
     }
+    for (const b of birthdaysToNotify) {
+      ins.run(b.key, b.fecha, b.milestone);
+    }
+
+    const summaryMsg = `Enviado a ${recipients.length} destinatario(s) generales (${toNotify.length} vencimientos, ${birthdaysToNotify.length} cumpleaños)${
+      personalEmailsSent.length > 0 ? ` + ${personalEmailsSent.length} aviso(s) personal(es)` : ''
+    }.`;
 
     db.prepare(
       "UPDATE smtp_config SET last_run_at = datetime('now'), last_status = ?, last_message = ? WHERE id = 1"
-    ).run('ok', `Enviado correo con ${toNotify.length} recordatorio(s).`);
+    ).run('ok', summaryMsg);
 
     return {
       ok: true,
       checked: data.items.length,
-      sentCount: toNotify.length,
+      sentCount: totalEvents,
       itemsSent: toNotify,
+      birthdaysSent: birthdaysToNotify,
+      personalEmailsSent,
+      generalRecipients: recipients,
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Error SMTP';

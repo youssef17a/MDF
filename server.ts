@@ -167,6 +167,8 @@ db.exec(`
     recipients TEXT DEFAULT '',
     days_before INTEGER NOT NULL DEFAULT 7,
     send_on_expiry_day INTEGER NOT NULL DEFAULT 1,
+    notify_affected_person INTEGER NOT NULL DEFAULT 1,
+    notify_birthdays INTEGER NOT NULL DEFAULT 1,
     last_run_at TEXT,
     last_status TEXT,
     last_message TEXT,
@@ -222,9 +224,11 @@ ensureColumn('documentos', 'pagina_pdf', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('documentos', 'preview_size', "TEXT NOT NULL DEFAULT 'md'");
 ensureColumn('documentos', 'vehiculo_id', 'INTEGER REFERENCES vehiculos(id) ON DELETE SET NULL');
 ensureColumn('documentos', 'fecha_caducidad', 'TEXT');
+ensureColumn('smtp_config', 'notify_affected_person', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('smtp_config', 'notify_birthdays', 'INTEGER NOT NULL DEFAULT 1');
 
 db.prepare(
-  "INSERT OR IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day) VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1)"
+  "INSERT OR IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day, notify_affected_person, notify_birthdays) VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1, 1, 1)"
 ).run();
 
 // Permitir persona_id NULL en bases SQLite existentes para documentos exclusivos de vehículo
@@ -1283,11 +1287,16 @@ async function startServer() {
   // =========================================================================
   function buildPublicSmtpResponse(cfg: Record<string, unknown>) {
     const daysBefore = Math.max(1, Math.min(90, Number(cfg.days_before ?? 7)));
+    const notifyBirthdays =
+      cfg.notify_birthdays === undefined || Number(cfg.notify_birthdays) === 1;
     const exp = collectFamilyExpirations(db, daysBefore);
     const dueNow = exp.items.filter((it) => {
       const w = Math.max(1, it.avisar_dias_antes || daysBefore);
       return it.dias_restantes >= 0 && it.dias_restantes <= w;
     });
+    const dueBirthdays = notifyBirthdays
+      ? exp.birthdays.filter((b) => b.dias_restantes >= 0 && b.dias_restantes <= daysBefore)
+      : [];
 
     return {
       enabled: Number(cfg.enabled || 0) === 1,
@@ -1301,10 +1310,13 @@ async function startServer() {
       recipients: String(cfg.recipients || ''),
       days_before: daysBefore,
       send_on_expiry_day: cfg.send_on_expiry_day === undefined || Number(cfg.send_on_expiry_day) === 1,
+      notify_affected_person:
+        cfg.notify_affected_person === undefined || Number(cfg.notify_affected_person) === 1,
+      notify_birthdays: notifyBirthdays,
       last_run_at: (cfg.last_run_at as string | null) || null,
       last_status: (cfg.last_status as string | null) || null,
       last_message: (cfg.last_message as string | null) || null,
-      pending_due_count: dueNow.length,
+      pending_due_count: dueNow.length + dueBirthdays.length,
     };
   }
 
@@ -1327,6 +1339,10 @@ async function startServer() {
     const recipients = String(body.recipients || '').trim();
     const daysBefore = Math.max(1, Math.min(90, Number(body.days_before ?? 7) || 7));
     const sendOnDue = body.send_on_expiry_day === undefined || body.send_on_expiry_day ? 1 : 0;
+    const notifyAffected =
+      body.notify_affected_person === undefined || body.notify_affected_person ? 1 : 0;
+    const notifyBirthdays =
+      body.notify_birthdays === undefined || body.notify_birthdays ? 1 : 0;
 
     let passEnc = (cur.password_enc as string | null) || null;
     if (body.clear_password) {
@@ -1339,9 +1355,24 @@ async function startServer() {
       UPDATE smtp_config
       SET enabled = ?, host = ?, port = ?, encryption = ?, username = ?, password_enc = ?,
           from_email = ?, from_name = ?, recipients = ?, days_before = ?, send_on_expiry_day = ?,
+          notify_affected_person = ?, notify_birthdays = ?,
           updated_at = datetime('now')
       WHERE id = 1
-    `).run(enabled, host, port, enc, username, passEnc, fromEmail, fromName, recipients, daysBefore, sendOnDue);
+    `).run(
+      enabled,
+      host,
+      port,
+      enc,
+      username,
+      passEnc,
+      fromEmail,
+      fromName,
+      recipients,
+      daysBefore,
+      sendOnDue,
+      notifyAffected,
+      notifyBirthdays
+    );
 
     res.json(buildPublicSmtpResponse(getSmtpSettingsRow(db)));
   });

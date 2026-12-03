@@ -165,6 +165,7 @@ export interface ExpirationItem {
   avisar_dias_antes: number;
   persona_id: number | null;
   persona_nombre: string | null;
+  persona_email?: string | null;
   vehiculo_id: number | null;
   vehiculo_matricula: string | null;
   documento_id: number | null;
@@ -203,6 +204,8 @@ export interface SmtpConfig {
   recipients: string;
   days_before: number;
   send_on_expiry_day: boolean;
+  notify_affected_person: boolean;
+  notify_birthdays: boolean;
   last_run_at: string | null;
   last_status: string | null;
   last_message: string | null;

@@ -17,6 +17,8 @@ export function SmtpConfigView() {
     recipients: '',
     days_before: 7,
     send_on_expiry_day: true,
+    notify_affected_person: true,
+    notify_birthdays: true,
   });
   const [meta, setMeta] = useState<{
     has_password: boolean;
@@ -58,6 +60,8 @@ export function SmtpConfigView() {
         recipients: cfg.recipients || '',
         days_before: cfg.days_before || 7,
         send_on_expiry_day: cfg.send_on_expiry_day ?? true,
+        notify_affected_person: cfg.notify_affected_person ?? true,
+        notify_birthdays: cfg.notify_birthdays ?? true,
       }));
       setMeta({
         has_password: cfg.has_password,
@@ -147,14 +151,17 @@ export function SmtpConfigView() {
       if (data.skipped) {
         setFeedback({ type: 'err', text: `Omitido: ${data.reason || 'SMTP desactivado'}` });
       } else if (data.sentCount > 0) {
+        const expCount = Array.isArray(data.itemsSent) ? data.itemsSent.length : data.sentCount;
+        const bCount = Array.isArray(data.birthdaysSent) ? data.birthdaysSent.length : 0;
+        const persCount = Array.isArray(data.personalEmailsSent) ? data.personalEmailsSent.length : 0;
         setFeedback({
           type: 'ok',
-          text: `Recordatorio enviado por correo con ${data.sentCount} vencimiento(s) detectado(s).`,
+          text: `Enviado resumen general (${expCount} vencimientos${bCount > 0 ? `, ${bCount} cumpleaños` : ''})${persCount > 0 ? ` + ${persCount} correo(s) individual(es) a personas afectadas` : ''}.`,
         });
       } else {
         setFeedback({
           type: 'ok',
-          text: 'Comprobación completada: no hay nuevos vencimientos pendientes de notificar en este ciclo.',
+          text: 'Comprobación completada: no hay nuevos vencimientos ni cumpleaños pendientes en este ciclo.',
         });
       }
       await loadConfig();
@@ -193,7 +200,7 @@ export function SmtpConfigView() {
             {meta.pending_due_count}
           </div>
           <div className="text-xs text-zinc-500 mt-0.5">
-            DNI, pasaportes, carnets, ITV, seguros, documentos y recordatorios
+            DNI, pasaportes, carnets, ITV, seguros, documentos, recordatorios y cumpleaños
           </div>
         </div>
 
@@ -250,7 +257,7 @@ export function SmtpConfigView() {
               Credenciales SMTP y Reglas de Recordatorio
             </h2>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Envía un resumen por correo antes de que caduquen documentos familiares, ITV, pasaportes o seguros.
+              Envía todo a los destinatarios generales y, además, avisa directamente al correo de cada familiar cuando le caduque algo.
             </p>
           </div>
 
@@ -426,25 +433,61 @@ export function SmtpConfigView() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-white/[0.06]">
-          <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+        <div className="space-y-3 pt-2 border-t border-white/[0.06]">
+          <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
             <input
               type="checkbox"
-              checked={form.send_on_expiry_day}
-              onChange={(e) => setForm({ ...form, send_on_expiry_day: e.target.checked })}
-              className="accent-red-600"
+              checked={form.notify_affected_person}
+              onChange={(e) => setForm({ ...form, notify_affected_person: e.target.checked })}
+              className="accent-red-600 mt-0.5"
             />
-            Enviar también un recordatorio el mismo día del vencimiento
+            <span>
+              <span className="font-medium text-white">
+                Enviar también aviso individual al correo de la persona afectada
+              </span>
+              <span className="block text-[11px] text-zinc-500 mt-0.5">
+                Cada persona con email en su ficha recibirá un correo privado solo con sus propios vencimientos (si su correo ya está en Destinatarios de alertas, lo recibirá en el resumen general sin duplicados).
+              </span>
+            </span>
           </label>
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-xs font-medium text-white transition-colors"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? 'Guardando...' : 'Guardar Configuración SMTP'}
-          </button>
+          <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.notify_birthdays}
+              onChange={(e) => setForm({ ...form, notify_birthdays: e.target.checked })}
+              className="accent-red-600 mt-0.5"
+            />
+            <span>
+              <span className="font-medium text-white">
+                Avisar también cuando se acerque el cumpleaños de algún familiar
+              </span>
+              <span className="block text-[11px] text-zinc-500 mt-0.5">
+                Incluye los próximos cumpleaños en el correo enviado a Destinatarios de alertas dentro del plazo configurado.
+              </span>
+            </span>
+          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.send_on_expiry_day}
+                onChange={(e) => setForm({ ...form, send_on_expiry_day: e.target.checked })}
+                className="accent-red-600"
+              />
+              Enviar también un recordatorio el mismo día del vencimiento o cumpleaños
+            </label>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-xs font-medium text-white transition-colors"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Guardando...' : 'Guardar Configuración SMTP'}
+            </button>
+          </div>
         </div>
       </form>
 

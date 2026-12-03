@@ -97,10 +97,18 @@ $pdo->exec("
     MODIFY COLUMN tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Tarjeta Sanitaria', 'Libro Familia', 'Declaración', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Factura / Garantía', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro'
 ");
 
+// SMTP: aviso a la persona afectada y avisos de cumpleaños
+if (!$hasColumn('smtp_config', 'notify_affected_person')) {
+    $pdo->exec('ALTER TABLE smtp_config ADD COLUMN notify_affected_person TINYINT(1) NOT NULL DEFAULT 1 AFTER send_on_expiry_day');
+}
+if (!$hasColumn('smtp_config', 'notify_birthdays')) {
+    $pdo->exec('ALTER TABLE smtp_config ADD COLUMN notify_birthdays TINYINT(1) NOT NULL DEFAULT 1 AFTER notify_affected_person');
+}
+
 // Asegurar fila única de configuración SMTP
 $pdo->exec("
-    INSERT IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day)
-    VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1)
+    INSERT IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day, notify_affected_person, notify_birthdays)
+    VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1, 1, 1)
 ");
 
 echo "[OK] Migración de MariaDB completada sin pérdida de datos.\n";

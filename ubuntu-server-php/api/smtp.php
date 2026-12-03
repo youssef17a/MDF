@@ -12,29 +12,35 @@ require_auth($pdo, ['admin']);
 function public_smtp_response(PDO $pdo, array $cfg): array
 {
     $daysBefore = max(1, min(90, (int) ($cfg['days_before'] ?? 7)));
+    $notifyBirthdays = !isset($cfg['notify_birthdays']) || !empty($cfg['notify_birthdays']);
     $exp = collect_family_expirations($pdo, $daysBefore);
     $dueNow = array_values(array_filter($exp['items'], function (array $it) use ($daysBefore) {
         $d = (int) $it['dias_restantes'];
         $w = max(1, (int) ($it['avisar_dias_antes'] ?? $daysBefore));
         return $d >= 0 && $d <= $w;
     }));
+    $dueBirthdays = $notifyBirthdays
+        ? array_values(array_filter($exp['birthdays'], fn(array $b) => (int) $b['dias_restantes'] >= 0 && (int) $b['dias_restantes'] <= $daysBefore))
+        : [];
 
     return [
-        'enabled'            => !empty($cfg['enabled']),
-        'host'               => (string) ($cfg['host'] ?? ''),
-        'port'               => (int) ($cfg['port'] ?? 587),
-        'encryption'         => (string) ($cfg['encryption'] ?? 'tls'),
-        'username'           => (string) ($cfg['username'] ?? ''),
-        'has_password'       => !empty($cfg['password_enc']),
-        'from_email'         => (string) ($cfg['from_email'] ?? ''),
-        'from_name'          => (string) ($cfg['from_name'] ?? 'MDF — Archivo Familiar'),
-        'recipients'         => (string) ($cfg['recipients'] ?? ''),
-        'days_before'        => $daysBefore,
-        'send_on_expiry_day' => !isset($cfg['send_on_expiry_day']) || !empty($cfg['send_on_expiry_day']),
-        'last_run_at'        => $cfg['last_run_at'] ?? null,
-        'last_status'        => $cfg['last_status'] ?? null,
-        'last_message'       => $cfg['last_message'] ?? null,
-        'pending_due_count'  => count($dueNow),
+        'enabled'                => !empty($cfg['enabled']),
+        'host'                   => (string) ($cfg['host'] ?? ''),
+        'port'                   => (int) ($cfg['port'] ?? 587),
+        'encryption'             => (string) ($cfg['encryption'] ?? 'tls'),
+        'username'               => (string) ($cfg['username'] ?? ''),
+        'has_password'           => !empty($cfg['password_enc']),
+        'from_email'             => (string) ($cfg['from_email'] ?? ''),
+        'from_name'              => (string) ($cfg['from_name'] ?? 'MDF — Archivo Familiar'),
+        'recipients'             => (string) ($cfg['recipients'] ?? ''),
+        'days_before'            => $daysBefore,
+        'send_on_expiry_day'     => !isset($cfg['send_on_expiry_day']) || !empty($cfg['send_on_expiry_day']),
+        'notify_affected_person' => !isset($cfg['notify_affected_person']) || !empty($cfg['notify_affected_person']),
+        'notify_birthdays'       => $notifyBirthdays,
+        'last_run_at'            => $cfg['last_run_at'] ?? null,
+        'last_status'            => $cfg['last_status'] ?? null,
+        'last_message'           => $cfg['last_message'] ?? null,
+        'pending_due_count'      => count($dueNow) + count($dueBirthdays),
     ];
 }
 
@@ -58,6 +64,8 @@ try {
         $recipients = trim((string) ($data['recipients'] ?? ''));
         $daysBefore = max(1, min(90, (int) ($data['days_before'] ?? 7)));
         $sendOnDue = !array_key_exists('send_on_expiry_day', $data) || !empty($data['send_on_expiry_day']) ? 1 : 0;
+        $notifyAffected = !array_key_exists('notify_affected_person', $data) || !empty($data['notify_affected_person']) ? 1 : 0;
+        $notifyBirthdays = !array_key_exists('notify_birthdays', $data) || !empty($data['notify_birthdays']) ? 1 : 0;
 
         $passEnc = $cur['password_enc'] ?? null;
         if (!empty($data['clear_password'])) {
@@ -69,7 +77,8 @@ try {
         $stmt = $pdo->prepare('
             UPDATE smtp_config
             SET enabled = ?, host = ?, port = ?, encryption = ?, username = ?, password_enc = ?,
-                from_email = ?, from_name = ?, recipients = ?, days_before = ?, send_on_expiry_day = ?
+                from_email = ?, from_name = ?, recipients = ?, days_before = ?, send_on_expiry_day = ?,
+                notify_affected_person = ?, notify_birthdays = ?
             WHERE id = 1
         ');
         $stmt->execute([
@@ -84,6 +93,8 @@ try {
             $recipients,
             $daysBefore,
             $sendOnDue,
+            $notifyAffected,
+            $notifyBirthdays,
         ]);
 
         json_response(public_smtp_response($pdo, get_smtp_settings_raw($pdo)));
