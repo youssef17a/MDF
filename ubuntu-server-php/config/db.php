@@ -159,6 +159,19 @@ function require_auth(PDO $pdo, array $allowedRoles = ['consulta', 'editor', 'ad
     return $user;
 }
 
+function normalize_rotation_deg(mixed $deg): float
+{
+    $val = is_numeric($deg) ? (float) $deg : 0.0;
+    if (!is_finite($val)) {
+        return 0.0;
+    }
+    $norm = fmod(fmod($val, 360.0) + 360.0, 360.0);
+    if ($norm > 180.0) {
+        $norm -= 360.0;
+    }
+    return round($norm, 2);
+}
+
 function format_doc_row(array $row): array
 {
     $row['id'] = (int) $row['id'];
@@ -169,8 +182,9 @@ function format_doc_row(array $row): array
     $row['crop_y'] = (float) ($row['crop_y'] ?? 0);
     $row['crop_w'] = (float) ($row['crop_w'] ?? 100);
     $row['crop_h'] = (float) ($row['crop_h'] ?? 100);
-    $row['rotacion'] = (int) ($row['rotacion'] ?? 0);
+    $row['rotacion'] = round((float) ($row['rotacion'] ?? 0), 2);
     $row['pagina_pdf'] = (int) ($row['pagina_pdf'] ?? 1);
+    $row['aviso_silenciado'] = (int) ($row['aviso_silenciado'] ?? 0);
     $row['archivo_url'] = '/api/files/documento/' . $row['id'];
     return $row;
 }

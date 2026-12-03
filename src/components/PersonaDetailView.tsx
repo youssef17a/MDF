@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Car,
   Check,
   CheckCircle2,
@@ -15,6 +17,7 @@ import {
   Phone,
   Plus,
   ReceiptText,
+  Send,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -35,6 +38,7 @@ import {
   DocumentoUploadModal,
   MultaModal,
   PersonaModal,
+  SendPersonaEmailModal,
   VehiculoModal,
 } from './Modals';
 import { VehiculoDocumentsModal } from './VehiculoDocumentsModal';
@@ -43,6 +47,7 @@ interface Props {
   persona: PersonaDetalle;
   allPersonas: Persona[];
   allVehiculos: Vehiculo[];
+  silencedKeys?: Set<string>;
   canEdit: boolean;
   onBack: () => void;
   onRefresh: () => Promise<void>;
@@ -53,6 +58,7 @@ export function PersonaDetailView({
   persona,
   allPersonas,
   allVehiculos,
+  silencedKeys,
   canEdit,
   onBack,
   onRefresh,
@@ -72,6 +78,7 @@ export function PersonaDetailView({
   const [copiedKey, setCopiedKey] = useState<string>('');
 
   const [editingPersona, setEditingPersona] = useState(false);
+  const [sendEmailOpen, setSendEmailOpen] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [uploadVehiculoId, setUploadVehiculoId] = useState<number | undefined>(undefined);
   const [docsVehiculo, setDocsVehiculo] = useState<Vehiculo | null>(null);
@@ -139,9 +146,29 @@ export function PersonaDetailView({
     await onRefresh();
   };
 
+  const handleToggleSilence = async (
+    key: string,
+    targetDate: string,
+    currentlySilenced: boolean
+  ) => {
+    await apiFetch(currentlySilenced ? '/api/vencimientos/unsilence' : '/api/vencimientos/silence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        key,
+        target_date: targetDate,
+        motivo: 'Ya renovado / confirmado desde ficha familiar',
+      }),
+    });
+    await onRefresh();
+  };
+
   const dniExp = getExpirationStatus(persona.fecha_validez);
   const passExp = getExpirationStatus(persona.pasaporte_validez);
   const carnetExp = getExpirationStatus(persona.carnet_validez);
+  const dniSilenced = silencedKeys?.has(`persona-dni:${persona.id}`) ?? false;
+  const passSilenced = silencedKeys?.has(`persona-pasaporte:${persona.id}`) ?? false;
+  const carnetSilenced = silencedKeys?.has(`persona-carnet:${persona.id}`) ?? false;
   const hasMedical = Boolean(
     persona.seguridad_social ||
       persona.seguro_medico ||
@@ -161,7 +188,14 @@ export function PersonaDetailView({
         </button>
 
         {canEdit && (
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSendEmailOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/10 bg-[#121216] hover:border-red-500/40 hover:bg-white/5 text-xs font-medium text-zinc-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Send className="w-3.5 h-3.5 text-red-400" /> Enviar ficha por correo
+            </button>
             <button
               onClick={() => setEditingPersona(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/10 bg-[#121216] hover:bg-white/5 text-xs font-medium text-zinc-200 transition-colors whitespace-nowrap shrink-0"
@@ -262,12 +296,29 @@ export function PersonaDetailView({
                     {persona.fecha_validez || 'Sin fecha'}
                   </div>
                   {(dniExp.status === 'expired' || dniExp.status === 'soon') && (
-                    <div
-                      className={`text-xs font-medium ${
-                        dniExp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
-                      }`}
-                    >
-                      {dniExp.label}
+                    <div className="flex items-center justify-end gap-2 mt-0.5">
+                      <span
+                        className={`text-xs font-medium ${
+                          dniSilenced
+                            ? 'text-zinc-500 line-through'
+                            : dniExp.status === 'expired'
+                              ? 'text-red-400'
+                              : 'text-amber-400'
+                        }`}
+                      >
+                        {dniExp.label}
+                      </span>
+                      {canEdit && persona.fecha_validez && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleToggleSilence(`persona-dni:${persona.id}`, persona.fecha_validez!, dniSilenced)
+                          }
+                          className="text-[11px] text-zinc-400 hover:text-white underline underline-offset-2"
+                        >
+                          {dniSilenced ? 'Reactivar' : 'Ya lo sé'}
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -299,12 +350,33 @@ export function PersonaDetailView({
                   {persona.pasaporte_validez ? ` · ${persona.pasaporte_validez}` : ''}
                 </div>
                 {(passExp.status === 'expired' || passExp.status === 'soon') && (
-                  <div
-                    className={`text-xs font-medium mt-0.5 ${
-                      passExp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
-                    }`}
-                  >
-                    {passExp.label}
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <span
+                      className={`text-xs font-medium ${
+                        passSilenced
+                          ? 'text-zinc-500 line-through'
+                          : passExp.status === 'expired'
+                            ? 'text-red-400'
+                            : 'text-amber-400'
+                      }`}
+                    >
+                      {passExp.label}
+                    </span>
+                    {canEdit && persona.pasaporte_validez && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleSilence(
+                            `persona-pasaporte:${persona.id}`,
+                            persona.pasaporte_validez!,
+                            passSilenced
+                          )
+                        }
+                        className="text-[11px] text-zinc-400 hover:text-white underline underline-offset-2"
+                      >
+                        {passSilenced ? 'Reactivar' : 'Ya lo sé'}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -314,12 +386,33 @@ export function PersonaDetailView({
                   {persona.carnet_validez || '—'}
                 </div>
                 {(carnetExp.status === 'expired' || carnetExp.status === 'soon') && (
-                  <div
-                    className={`text-xs font-medium mt-0.5 ${
-                      carnetExp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
-                    }`}
-                  >
-                    {carnetExp.label}
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <span
+                      className={`text-xs font-medium ${
+                        carnetSilenced
+                          ? 'text-zinc-500 line-through'
+                          : carnetExp.status === 'expired'
+                            ? 'text-red-400'
+                            : 'text-amber-400'
+                      }`}
+                    >
+                      {carnetExp.label}
+                    </span>
+                    {canEdit && persona.carnet_validez && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleSilence(
+                            `persona-carnet:${persona.id}`,
+                            persona.carnet_validez!,
+                            carnetSilenced
+                          )
+                        }
+                        className="text-[11px] text-zinc-400 hover:text-white underline underline-offset-2"
+                      >
+                        {carnetSilenced ? 'Reactivar' : 'Ya lo sé'}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -336,12 +429,12 @@ export function PersonaDetailView({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div>
-                    <span className="text-zinc-500 block">Seguridad Social / TSI</span>
+                    <span className="text-zinc-500 block">Nº Seguridad Social</span>
                     <span className="font-mono text-zinc-200">{persona.seguridad_social || '—'}</span>
                   </div>
                   <div>
-                    <span className="text-zinc-500 block">Seguro médico</span>
-                    <span className="text-zinc-200">{persona.seguro_medico || '—'}</span>
+                    <span className="text-zinc-500 block">Número TSI</span>
+                    <span className="font-mono text-zinc-200">{persona.seguro_medico || '—'}</span>
                   </div>
                   <div>
                     <span className="text-zinc-500 block">Grupo sanguíneo</span>
@@ -471,6 +564,10 @@ export function PersonaDetailView({
               ) : (
                 persona.documentos.map((doc) => {
                   const isActive = selectedDocId === doc.id;
+                  const docExp = getExpirationStatus(doc.fecha_caducidad);
+                  const isDocSilenced =
+                    Number(doc.aviso_silenciado ?? 0) === 1 ||
+                    (silencedKeys?.has(`documento:${doc.id}`) ?? false);
                   return (
                     <div
                       key={doc.id}
@@ -512,9 +609,20 @@ export function PersonaDetailView({
                           {doc.fecha_caducidad && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums text-amber-300">
+                              <span
+                                className={`font-mono tabular-nums ${
+                                  isDocSilenced
+                                    ? 'text-zinc-500 line-through'
+                                    : docExp.status === 'expired'
+                                      ? 'text-red-400'
+                                      : 'text-amber-300'
+                                }`}
+                              >
                                 Caduca: {doc.fecha_caducidad}
                               </span>
+                              {isDocSilenced && (
+                                <span className="text-zinc-500">(Silenciado)</span>
+                              )}
                             </>
                           )}
                         </div>
@@ -532,6 +640,36 @@ export function PersonaDetailView({
                           <Expand className="w-3.5 h-3.5 text-red-400" />
                           Ver
                         </button>
+                        {canEdit &&
+                          doc.fecha_caducidad &&
+                          (isDocSilenced || docExp.status !== 'ok') && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleToggleSilence(
+                                  `documento:${doc.id}`,
+                                  doc.fecha_caducidad!,
+                                  isDocSilenced
+                                )
+                              }
+                              title={
+                                isDocSilenced
+                                  ? 'Reactivar aviso de caducidad'
+                                  : 'Ya lo sé / Silenciar aviso (ya renovado)'
+                              }
+                              className={`p-2 rounded-lg border border-white/10 ${
+                                isDocSilenced
+                                  ? 'text-emerald-400 hover:bg-emerald-950/30'
+                                  : 'text-amber-400 hover:bg-amber-950/30'
+                              }`}
+                            >
+                              {isDocSilenced ? (
+                                <Bell className="w-3.5 h-3.5" />
+                              ) : (
+                                <BellOff className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
                         <button
                           onClick={() =>
                             downloadAuthenticatedFile(
@@ -548,7 +686,7 @@ export function PersonaDetailView({
                           <>
                             <button
                               onClick={() => setEditingDoc(doc)}
-                              title="Editar metadatos"
+                              title="Editar parámetros del documento"
                               className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
@@ -843,6 +981,7 @@ export function PersonaDetailView({
             setSelectedDocId(doc.id);
             setStartEditSignal((s) => s + 1);
           }}
+          onEditDoc={canEdit ? (doc) => setEditingDoc(doc) : undefined}
           onSaveCropAndSize={handleSaveCrop}
         />
       )}
@@ -852,6 +991,13 @@ export function PersonaDetailView({
           initial={persona}
           onClose={() => setEditingPersona(false)}
           onSaved={onRefresh}
+        />
+      )}
+
+      {canEdit && sendEmailOpen && (
+        <SendPersonaEmailModal
+          persona={persona}
+          onClose={() => setSendEmailOpen(false)}
         />
       )}
 
@@ -887,6 +1033,7 @@ export function PersonaDetailView({
       {canEdit && editingDoc && (
         <DocumentoEditModal
           doc={editingDoc}
+          personas={allPersonas}
           vehiculos={allVehiculos}
           onClose={() => setEditingDoc(null)}
           onSaved={onRefresh}

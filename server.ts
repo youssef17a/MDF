@@ -12,6 +12,7 @@ import {
   dispatchDueReminders,
   encryptSmtpSecret,
   getSmtpSettingsRow,
+  sendPersonProfileEmail,
 } from './server/reminders.ts';
 import { sendSmtpEmail } from './server/smtpMailer.ts';
 
@@ -104,11 +105,12 @@ db.exec(`
     crop_y REAL NOT NULL DEFAULT 0,
     crop_w REAL NOT NULL DEFAULT 100,
     crop_h REAL NOT NULL DEFAULT 100,
-    rotacion INTEGER NOT NULL DEFAULT 0,
+    rotacion REAL NOT NULL DEFAULT 0,
     pagina_pdf INTEGER NOT NULL DEFAULT 1,
     preview_size TEXT NOT NULL DEFAULT 'md',
     fecha_documento TEXT,
     fecha_caducidad TEXT,
+    aviso_silenciado INTEGER NOT NULL DEFAULT 0,
     notas TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
@@ -184,6 +186,15 @@ db.exec(`
     UNIQUE (item_key, target_date, milestone)
   );
 
+  CREATE TABLE IF NOT EXISTS avisos_silenciados (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_key TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    motivo TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now')),
+    UNIQUE (item_key, target_date)
+  );
+
   CREATE TABLE IF NOT EXISTS login_intentos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ip_address TEXT NOT NULL,
@@ -224,6 +235,7 @@ ensureColumn('documentos', 'pagina_pdf', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('documentos', 'preview_size', "TEXT NOT NULL DEFAULT 'md'");
 ensureColumn('documentos', 'vehiculo_id', 'INTEGER REFERENCES vehiculos(id) ON DELETE SET NULL');
 ensureColumn('documentos', 'fecha_caducidad', 'TEXT');
+ensureColumn('documentos', 'aviso_silenciado', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('smtp_config', 'notify_affected_person', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('smtp_config', 'notify_birthdays', 'INTEGER NOT NULL DEFAULT 1');
 
@@ -253,18 +265,19 @@ db.prepare(
         crop_y REAL NOT NULL DEFAULT 0,
         crop_w REAL NOT NULL DEFAULT 100,
         crop_h REAL NOT NULL DEFAULT 100,
-        rotacion INTEGER NOT NULL DEFAULT 0,
+        rotacion REAL NOT NULL DEFAULT 0,
         pagina_pdf INTEGER NOT NULL DEFAULT 1,
         preview_size TEXT NOT NULL DEFAULT 'md',
         fecha_documento TEXT,
         fecha_caducidad TEXT,
+        aviso_silenciado INTEGER NOT NULL DEFAULT 0,
         notas TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
         FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
       );
-      INSERT INTO documentos_new (id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, notas, created_at)
-      SELECT id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, notas, created_at FROM documentos;
+      INSERT INTO documentos_new (id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, aviso_silenciado, notas, created_at)
+      SELECT id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, COALESCE(aviso_silenciado, 0), notas, created_at FROM documentos;
       DROP TABLE documentos;
       ALTER TABLE documentos_new RENAME TO documentos;
       COMMIT;
@@ -649,6 +662,10 @@ const ALLOWED_TIPOS = new Set([
   'Tarjeta Sanitaria',
   'Libro Familia',
   'Declaración',
+  'Hacienda',
+  'Generalitat',
+  'Ministerio del Interior',
+  'Aduanas',
   'Permiso Circulación',
   'ITV / Ficha Técnica',
   'Seguro',
@@ -657,6 +674,16 @@ const ALLOWED_TIPOS = new Set([
   'Multa PDF',
   'Otro',
 ]);
+
+function normalizeRotationDeg(val: unknown): number {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num)) return 0;
+  let deg = num % 360;
+  if (deg <= -180) deg += 360;
+  if (deg > 180) deg -= 360;
+  const rounded = Math.round(deg * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
 
 const ALLOWED_RECURRENCE = new Set(['ninguno', 'mensual', 'anual']);
 const ALLOWED_ESTADOS_MULTA = new Set(['Pendiente', 'Gestionada', 'Pagada', 'Recurrida']);
@@ -1140,6 +1167,72 @@ async function startServer() {
     res.json(collectFamilyExpirations(db, daysBefore));
   });
 
+  const parseDocSilenceKey = (rawKey: string): { key: string; docId: number | null } => {
+    const m = /^(?:documento:|doc-)(\d+)$/.exec(rawKey);
+    if (m) {
+      const docId = Number(m[1]);
+      if (Number.isInteger(docId) && docId > 0) {
+        return { key: `documento:${docId}`, docId };
+      }
+    }
+    return { key: rawKey, docId: null };
+  };
+
+  app.post('/api/vencimientos/silence', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const body = req.body || {};
+    const rawKey = String(body.key || body.item_key || '').trim();
+    const targetDate = String(body.target_date || '').trim().slice(0, 10);
+    const motivo = String(body.motivo || 'Ya renovado / aviso silenciado manualmente').trim().slice(0, 200);
+    if (!rawKey || !targetDate) {
+      res.status(422).json({ error: 'Se requiere identificar el elemento y la fecha de vencimiento.' });
+      return;
+    }
+
+    const { key, docId } = parseDocSilenceKey(rawKey);
+    db.prepare(`
+      INSERT INTO avisos_silenciados (item_key, target_date, motivo)
+      VALUES (?, ?, ?)
+      ON CONFLICT(item_key, target_date) DO UPDATE SET motivo = excluded.motivo
+    `).run(key, targetDate, motivo);
+
+    if (docId !== null) {
+      db.prepare('UPDATE documentos SET aviso_silenciado = 1 WHERE id = ?').run(docId);
+    }
+
+    const cfg = getSmtpSettingsRow(db);
+    const daysBefore = Math.max(1, min90(Number(cfg.days_before ?? 7)));
+    res.json(collectFamilyExpirations(db, daysBefore));
+  });
+
+  app.post('/api/vencimientos/unsilence', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const body = req.body || {};
+    const rawKey = String(body.key || body.item_key || '').trim();
+    const targetDate = String(body.target_date || '').trim().slice(0, 10);
+    if (!rawKey) {
+      res.status(422).json({ error: 'Clave de elemento obligatoria.' });
+      return;
+    }
+
+    const { key, docId } = parseDocSilenceKey(rawKey);
+    if (targetDate) {
+      db.prepare('DELETE FROM avisos_silenciados WHERE (item_key = ? OR item_key = ?) AND target_date = ?').run(
+        key,
+        rawKey,
+        targetDate
+      );
+    } else {
+      db.prepare('DELETE FROM avisos_silenciados WHERE item_key = ? OR item_key = ?').run(key, rawKey);
+    }
+
+    if (docId !== null) {
+      db.prepare('UPDATE documentos SET aviso_silenciado = 0 WHERE id = ?').run(docId);
+    }
+
+    const cfg = getSmtpSettingsRow(db);
+    const daysBefore = Math.max(1, min90(Number(cfg.days_before ?? 7)));
+    res.json(collectFamilyExpirations(db, daysBefore));
+  });
+
   function min90(n: number): number {
     return Math.min(90, Number.isFinite(n) ? n : 7);
   }
@@ -1543,7 +1636,7 @@ async function startServer() {
           body.pasaporte_validez ? String(body.pasaporte_validez) : null,
           body.carnet_validez ? String(body.carnet_validez) : null,
           String(body.seguridad_social || '').trim().toUpperCase(),
-          String(body.seguro_medico || '').trim(),
+          String(body.numero_tsi ?? body.seguro_medico ?? '').trim(),
           String(body.grupo_sanguineo || '').trim().toUpperCase(),
           String(body.alergias || '').trim(),
           String(body.lugar_nacimiento || '').trim(),
@@ -1604,7 +1697,7 @@ async function startServer() {
         body.pasaporte_validez ? String(body.pasaporte_validez) : null,
         body.carnet_validez ? String(body.carnet_validez) : null,
         String(body.seguridad_social || '').trim().toUpperCase(),
-        String(body.seguro_medico || '').trim(),
+        String(body.numero_tsi ?? body.seguro_medico ?? '').trim(),
         String(body.grupo_sanguineo || '').trim().toUpperCase(),
         String(body.alergias || '').trim(),
         String(body.lugar_nacimiento || '').trim(),
@@ -1627,6 +1720,44 @@ async function startServer() {
         return;
       }
       res.status(500).json({ error: 'Error al actualizar la persona.' });
+    }
+  });
+
+  app.post('/api/personas/:id/send-email', requireAuth(['editor', 'admin']), async (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    try {
+      const body = req.body || {};
+      const rawTo = Array.isArray(body.to_emails)
+        ? body.to_emails.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+        : String(body.to_emails || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+      const fallbackCfg = rawTo.length === 0 ? getSmtpSettingsRow(db) : null;
+      const toEmails =
+        rawTo.length > 0
+          ? rawTo
+          : String(fallbackCfg?.recipients || '')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+
+      const result = await sendPersonProfileEmail(db, DATA_DIR, id, {
+        toEmails,
+        includePersonal: body.include_personal !== false,
+        includeExpirations: body.include_expirations !== false,
+        includeMedical: body.include_medical !== false,
+        includeVehicles: body.include_vehicles !== false,
+        customMessage: body.custom_message ? String(body.custom_message) : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error enviando ficha por correo.';
+      res.status(400).json({ error: msg });
     }
   });
 
@@ -1751,13 +1882,17 @@ async function startServer() {
       const cropY = Math.max(0, Math.min(95, Number(body.crop_y ?? 0) || 0));
       const cropW = Math.max(5, Math.min(100, Number(body.crop_w ?? 100) || 100));
       const cropH = Math.max(5, Math.min(100, Number(body.crop_h ?? 100) || 100));
+      const rotacion = normalizeRotationDeg(body.rotacion ?? 0);
+      const avisoSilenciado =
+        body.aviso_silenciado === '1' || body.aviso_silenciado === 'true' || body.aviso_silenciado === true ? 1 : 0;
+      const fechaCaducidad = body.fecha_caducidad ? String(body.fecha_caducidad) : null;
       const previewSize = String(body.preview_size || (tipo === 'Pasaporte' ? 'passport' : tipo === 'DNI' ? 'card' : 'md')).slice(0, 16);
 
       const archivoUrl = `/uploads/${req.file.filename}`;
       const result = db
         .prepare(`
-          INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, notas)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, aviso_silenciado, notas)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           personaId,
@@ -1772,13 +1907,22 @@ async function startServer() {
           cropY,
           cropW,
           cropH,
-          0,
+          rotacion,
           1,
           previewSize,
           body.fecha_documento ? String(body.fecha_documento) : null,
-          body.fecha_caducidad ? String(body.fecha_caducidad) : null,
+          fechaCaducidad,
+          avisoSilenciado,
           String(body.notas || '').trim()
         );
+
+      if (avisoSilenciado === 1 && fechaCaducidad) {
+        db.prepare(`
+          INSERT INTO avisos_silenciados (item_key, target_date, motivo)
+          VALUES (?, ?, ?)
+          ON CONFLICT(item_key, target_date) DO UPDATE SET motivo = excluded.motivo
+        `).run(`documento:${result.lastInsertRowid}`, fechaCaducidad.slice(0, 10), 'Silenciado al subir el documento');
+      }
 
       const created = db
         .prepare(`
@@ -1805,7 +1949,7 @@ async function startServer() {
     const cy = Math.max(0, Math.min(98, Number(body.crop_y ?? 0)));
     const cw = Math.max(2, Math.min(100 - cx, Number(body.crop_w ?? 100)));
     const ch = Math.max(2, Math.min(100 - cy, Number(body.crop_h ?? 100)));
-    const rotacion = (((Number(body.rotacion ?? 0) || 0) % 360) + 360) % 360;
+    const rotacion = normalizeRotationDeg(body.rotacion ?? 0);
     const paginaPdf = Math.max(1, Number(body.pagina_pdf ?? 1) || 1);
     const previewSize = String(body.preview_size || 'md').slice(0, 16);
 
@@ -1841,38 +1985,92 @@ async function startServer() {
       return;
     }
 
-    const current = db.prepare('SELECT persona_id, vehiculo_id FROM documentos WHERE id = ?').get(id) as
-      | { persona_id: number | null; vehiculo_id: number | null }
+    const current = db
+      .prepare('SELECT persona_id, vehiculo_id, rotacion, preview_size, aviso_silenciado, fecha_caducidad FROM documentos WHERE id = ?')
+      .get(id) as
+      | {
+          persona_id: number | null;
+          vehiculo_id: number | null;
+          rotacion: number;
+          preview_size: string | null;
+          aviso_silenciado: number | null;
+          fecha_caducidad: string | null;
+        }
       | undefined;
     if (!current) {
       res.status(404).json({ error: 'Documento no encontrado.' });
       return;
     }
 
+    const personaId =
+      body.persona_id !== undefined
+        ? body.persona_id
+          ? Number(body.persona_id)
+          : null
+        : current.persona_id;
     const vehiculoId =
       body.vehiculo_id !== undefined
         ? body.vehiculo_id
           ? Number(body.vehiculo_id)
           : null
         : current.vehiculo_id;
-    const esPrincipal = current.persona_id !== null && body.es_principal_dni ? 1 : 0;
 
-    if (esPrincipal === 1 && current.persona_id !== null) {
-      db.prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?').run(current.persona_id);
+    if (personaId === null && vehiculoId === null) {
+      res.status(422).json({ error: 'El documento debe estar asignado al menos a una persona o a un vehículo.' });
+      return;
+    }
+    if (personaId !== null && !db.prepare('SELECT id FROM personas WHERE id = ?').get(personaId)) {
+      res.status(404).json({ error: 'La persona seleccionada no existe.' });
+      return;
+    }
+    if (vehiculoId !== null && !db.prepare('SELECT id FROM vehiculos WHERE id = ?').get(vehiculoId)) {
+      res.status(404).json({ error: 'El vehículo seleccionado no existe.' });
+      return;
+    }
+
+    const esPrincipal = personaId !== null && body.es_principal_dni ? 1 : 0;
+    const rotacion = body.rotacion !== undefined ? normalizeRotationDeg(body.rotacion) : Number(current.rotacion || 0);
+    const previewSize =
+      body.preview_size !== undefined
+        ? String(body.preview_size || 'md').slice(0, 16) || 'md'
+        : String(current.preview_size || 'md');
+    const avisoSilenciado =
+      body.aviso_silenciado !== undefined ? (body.aviso_silenciado ? 1 : 0) : Number(current.aviso_silenciado || 0);
+    const fechaCaducidad = body.fecha_caducidad ? String(body.fecha_caducidad) : null;
+
+    if (esPrincipal === 1 && personaId !== null) {
+      db.prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?').run(personaId);
     }
 
     db.prepare(
-      'UPDATE documentos SET vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, fecha_caducidad = ?, notas = ? WHERE id = ?'
+      'UPDATE documentos SET persona_id = ?, vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, fecha_caducidad = ?, aviso_silenciado = ?, preview_size = ?, rotacion = ?, notas = ? WHERE id = ?'
     ).run(
+      personaId,
       vehiculoId,
       titulo,
       tipo,
       esPrincipal,
       body.fecha_documento ? String(body.fecha_documento) : null,
-      body.fecha_caducidad ? String(body.fecha_caducidad) : null,
+      fechaCaducidad,
+      avisoSilenciado,
+      previewSize,
+      rotacion,
       String(body.notas || '').trim(),
       id
     );
+
+    const itemKey = `documento:${id}`;
+    if (body.aviso_silenciado !== undefined) {
+      if (avisoSilenciado === 1 && fechaCaducidad) {
+        db.prepare(`
+          INSERT INTO avisos_silenciados (item_key, target_date, motivo)
+          VALUES (?, ?, ?)
+          ON CONFLICT(item_key, target_date) DO UPDATE SET motivo = excluded.motivo
+        `).run(itemKey, fechaCaducidad.slice(0, 10), 'Silenciado desde parámetros del documento');
+      } else if (avisoSilenciado === 0) {
+        db.prepare('DELETE FROM avisos_silenciados WHERE item_key = ? OR item_key = ?').run(itemKey, `doc-${id}`);
+      }
+    }
 
     const updated = db
       .prepare(`

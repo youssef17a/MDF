@@ -5,6 +5,10 @@ export type TipoDocumento =
   | 'Tarjeta Sanitaria'
   | 'Libro Familia'
   | 'Declaración'
+  | 'Hacienda'
+  | 'Generalitat'
+  | 'Ministerio del Interior'
+  | 'Aduanas'
   | 'Permiso Circulación'
   | 'ITV / Ficha Técnica'
   | 'Seguro'
@@ -82,6 +86,7 @@ export interface Documento {
   preview_size?: string;
   fecha_documento: string | null;
   fecha_caducidad?: string | null;
+  aviso_silenciado?: number;
   notas: string;
   created_at?: string;
   persona_nombre?: string | null;
@@ -170,6 +175,8 @@ export interface ExpirationItem {
   vehiculo_matricula: string | null;
   documento_id: number | null;
   recordatorio_id: number | null;
+  silenciado?: boolean;
+  motivo_silencio?: string;
 }
 
 export interface BirthdayItem {
@@ -183,12 +190,14 @@ export interface BirthdayItem {
 
 export interface VencimientosResponse {
   items: ExpirationItem[];
+  silenced?: ExpirationItem[];
   birthdays: BirthdayItem[];
   counts: {
     expired: number;
     urgent7: number;
     soon30: number;
     totalUrgent: number;
+    silenced?: number;
   };
 }
 

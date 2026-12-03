@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  BellOff,
   Cake,
   Car,
   CheckCircle2,
@@ -28,6 +29,7 @@ import { DocumentLightboxModal } from './components/DocumentLightboxModal';
 import { LoginView } from './components/LoginView';
 import {
   ChangePasswordModal,
+  DocumentoEditModal,
   DocumentoUploadModal,
   MultaModal,
   PersonaModal,
@@ -74,6 +76,10 @@ const DOC_FILTERS: Array<'Todos' | TipoDocumento> = [
   'Tarjeta Sanitaria',
   'Libro Familia',
   'Declaración',
+  'Hacienda',
+  'Generalitat',
+  'Ministerio del Interior',
+  'Aduanas',
   'Permiso Circulación',
   'ITV / Ficha Técnica',
   'Seguro',
@@ -117,6 +123,7 @@ export default function App() {
   });
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadDefaultVehiculoId, setUploadDefaultVehiculoId] = useState<number | undefined>(undefined);
+  const [editingDoc, setEditingDoc] = useState<Documento | null>(null);
   const [vehiculoDocsTarget, setVehiculoDocsTarget] = useState<Vehiculo | null>(null);
   const [vehiculoModal, setVehiculoModal] = useState<{ open: boolean; item?: Vehiculo | null }>({
     open: false,
@@ -263,6 +270,7 @@ export default function App() {
   };
 
   const urgentCount = vencimientos?.counts.totalUrgent ?? stats?.vencimientosUrgentes ?? 0;
+  const silencedKeys = new Set((vencimientos?.silenced || []).map((s) => s.key));
 
   const navItems: Array<{
     id: NavTab;
@@ -458,6 +466,7 @@ export default function App() {
               persona={selectedPersona}
               allPersonas={personas}
               allVehiculos={vehiculos}
+              silencedKeys={silencedKeys}
               canEdit={canEdit}
               onBack={() => setSelectedPersona(null)}
               onRefresh={loadAll}
@@ -735,6 +744,8 @@ export default function App() {
                           'Pasaporte',
                           'Validez Pasaporte',
                           'Validez Carnet',
+                          'Nº Seguridad Social',
+                          'Número TSI',
                           'Teléfono',
                           'Email',
                           'Ciudad',
@@ -750,6 +761,8 @@ export default function App() {
                           p.pasaporte_num,
                           p.pasaporte_validez,
                           p.carnet_validez,
+                          p.seguridad_social,
+                          p.seguro_medico,
                           p.telefono,
                           p.email,
                           p.ciudad,
@@ -980,27 +993,82 @@ export default function App() {
                             </div>
                           ) : null}
                         </div>
-                        <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-xs text-zinc-500">
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06] text-xs text-zinc-500">
                           <div className="min-w-0 font-mono tabular-nums truncate">
                             <span>{doc.fecha_documento || 'Sin fecha'}</span>
                             {doc.fecha_caducidad && (() => {
                               const exp = getExpirationStatus(doc.fecha_caducidad);
+                              const isSilenced =
+                                Number(doc.aviso_silenciado ?? 0) === 1 ||
+                                silencedKeys.has(`documento:${doc.id}`);
                               return (
                                 <span
                                   className={`ml-2 ${
-                                    exp.status === 'expired'
-                                      ? 'text-red-400'
-                                      : exp.status === 'soon'
-                                        ? 'text-amber-400'
-                                        : 'text-zinc-400'
+                                    isSilenced
+                                      ? 'text-zinc-500 line-through'
+                                      : exp.status === 'expired'
+                                        ? 'text-red-400'
+                                        : exp.status === 'soon'
+                                          ? 'text-amber-400'
+                                          : 'text-zinc-400'
                                   }`}
                                 >
                                   · Cad: {doc.fecha_caducidad}
+                                  {isSilenced ? ' (Sil.)' : ''}
                                 </span>
                               );
                             })()}
                           </div>
-                          <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="flex items-center gap-2 shrink-0">
+                            {canEdit &&
+                              doc.fecha_caducidad &&
+                              (Number(doc.aviso_silenciado ?? 0) === 1 ||
+                                silencedKeys.has(`documento:${doc.id}`) ||
+                                getExpirationStatus(doc.fecha_caducidad).status !== 'ok') && (
+                                <button
+                                  type="button"
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    const isSilenced =
+                                      Number(doc.aviso_silenciado ?? 0) === 1 ||
+                                      silencedKeys.has(`documento:${doc.id}`);
+                                    await apiFetch(
+                                      isSilenced
+                                        ? '/api/vencimientos/unsilence'
+                                        : '/api/vencimientos/silence',
+                                      {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({
+                                          key: `documento:${doc.id}`,
+                                          target_date: doc.fecha_caducidad,
+                                          motivo: 'Ya renovado / silenciado desde documentos',
+                                        }),
+                                      }
+                                    );
+                                    await loadAll();
+                                  }}
+                                  title={
+                                    Number(doc.aviso_silenciado ?? 0) === 1 ||
+                                    silencedKeys.has(`documento:${doc.id}`)
+                                      ? 'Reactivar aviso de caducidad'
+                                      : 'Ya lo sé / Silenciar aviso'
+                                  }
+                                  className={
+                                    Number(doc.aviso_silenciado ?? 0) === 1 ||
+                                    silencedKeys.has(`documento:${doc.id}`)
+                                      ? 'text-emerald-400 hover:text-emerald-300'
+                                      : 'text-amber-400 hover:text-amber-300'
+                                  }
+                                >
+                                  {Number(doc.aviso_silenciado ?? 0) === 1 ||
+                                  silencedKeys.has(`documento:${doc.id}`) ? (
+                                    <Bell className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <BellOff className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1014,8 +1082,20 @@ export default function App() {
                               className="inline-flex items-center gap-1 text-zinc-300 hover:text-white"
                             >
                               <Download className="w-3.5 h-3.5" />
-                              <span>Descargar</span>
                             </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingDoc(doc);
+                                }}
+                                title="Editar parámetros del documento"
+                                className="text-zinc-300 hover:text-white"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             {doc.persona_id ? (
                               <button
                                 type="button"
@@ -1052,9 +1132,10 @@ export default function App() {
                                     },
                                   });
                                 }}
+                                title="Eliminar documento"
                                 className="text-zinc-400 hover:text-red-400"
                               >
-                                Eliminar
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </div>
@@ -1558,6 +1639,16 @@ export default function App() {
         />
       )}
 
+      {canEdit && editingDoc && (
+        <DocumentoEditModal
+          doc={editingDoc}
+          personas={personas}
+          vehiculos={vehiculos}
+          onClose={() => setEditingDoc(null)}
+          onSaved={loadAll}
+        />
+      )}
+
       {changePassOpen && <ChangePasswordModal onClose={() => setChangePassOpen(false)} />}
 
       {lightboxDoc && (
@@ -1567,6 +1658,7 @@ export default function App() {
           canEdit={canEdit}
           onClose={() => setLightboxDoc(null)}
           onSelectDoc={(next) => setLightboxDoc(next)}
+          onEditDoc={canEdit ? (doc) => setEditingDoc(doc) : undefined}
           onOpenPersona={(pid) => openPersonaDetail(pid)}
           onOpenCrop={
             lightboxDoc.persona_id

@@ -4,8 +4,10 @@ import {
   ChevronRight,
   Crop,
   Download,
+  Edit3,
   ExternalLink,
   Printer,
+  RotateCcw,
   RotateCw,
   Scissors,
   Sparkles,
@@ -16,6 +18,7 @@ import { downloadAuthenticatedFile, fetchAuthenticatedBlobUrl } from '../lib/api
 import {
   autoTrimWhiteBorders,
   isPdfDocument,
+  normalizeRotationDeg,
   renderCroppedDataUrl,
   renderPdfPageToDataUrl,
 } from '../lib/docImage';
@@ -31,6 +34,7 @@ interface Props {
   onClose: () => void;
   onSelectDoc?: (doc: Documento) => void;
   onOpenCrop?: (doc: Documento) => void;
+  onEditDoc?: (doc: Documento) => void;
   onOpenPersona?: (personaId: number) => void;
   onSaveCropAndSize?: (
     docId: number,
@@ -53,6 +57,7 @@ export function DocumentLightboxModal({
   onClose,
   onSelectDoc,
   onOpenCrop,
+  onEditDoc,
   onOpenPersona,
   onSaveCropAndSize,
 }: Props) {
@@ -78,7 +83,7 @@ export function DocumentLightboxModal({
     w: Math.max(4, Number(documento.crop_w ?? 100)),
     h: Math.max(4, Number(documento.crop_h ?? 100)),
   });
-  const [rotacion, setRotacion] = useState<number>(Number(documento.rotacion ?? 0));
+  const [rotacion, setRotacion] = useState<number>(normalizeRotationDeg(Number(documento.rotacion ?? 0)));
   const [enhance, setEnhance] = useState<EnhancePreset>('original');
 
   const defaultSize =
@@ -95,7 +100,7 @@ export function DocumentLightboxModal({
       Number(documento.crop_w) < 99.5 ||
       Number(documento.crop_h) < 99.5;
     setPageNum(documento.pagina_pdf || 1);
-    setRotacion(Number(documento.rotacion ?? 0));
+    setRotacion(normalizeRotationDeg(Number(documento.rotacion ?? 0)));
     setAutoTrimActive(!saved);
     setActiveCrop({
       x: Number(documento.crop_x ?? 0),
@@ -198,7 +203,7 @@ export function DocumentLightboxModal({
   useEffect(() => {
     if (!sourceUrl) return;
     let cancelled = false;
-    setLoading(true);
+    if (!renderedUrl) setLoading(true);
 
     const filters =
       enhance === 'crisp'
@@ -239,11 +244,11 @@ export function DocumentLightboxModal({
         crop_y: Number(nextCrop.y.toFixed(2)),
         crop_w: Number(nextCrop.w.toFixed(2)),
         crop_h: Number(nextCrop.h.toFixed(2)),
-        rotacion: nextRot,
+        rotacion: normalizeRotationDeg(nextRot),
         pagina_pdf: pageNum,
         preview_size: nextSize,
       });
-      setSavedNotice('Tamaño y recorte guardados');
+      setSavedNotice('Tamaño, giro y recorte guardados');
       setTimeout(() => setSavedNotice(''), 2200);
     } finally {
       setSavingPref(false);
@@ -362,6 +367,20 @@ export function DocumentLightboxModal({
             <Download className="w-3.5 h-3.5 text-red-400" />
             Descargar original
           </button>
+
+          {canEdit && onEditDoc && documento.id > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onEditDoc(documento);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#121216] hover:bg-white/5 text-xs text-zinc-200 whitespace-nowrap"
+            >
+              <Edit3 className="w-3.5 h-3.5 text-red-400" />
+              Editar datos
+            </button>
+          )}
 
           {canEdit && onOpenCrop && documento.id > 0 && (
             <button
@@ -492,15 +511,70 @@ export function DocumentLightboxModal({
                 : 'Realce: B/N'}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setRotacion((r) => (r + 90) % 360)}
-            title="Girar 90 grados"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/10 bg-[#09090B] hover:bg-white/5 text-xs text-zinc-300 whitespace-nowrap"
-          >
-            <RotateCw className="w-3.5 h-3.5" />
-            90°
-          </button>
+          <div className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#09090B] px-1.5 py-1">
+            <button
+              type="button"
+              onClick={() => setRotacion((r) => normalizeRotationDeg(r - 1))}
+              title="Girar -1 grado"
+              className="px-1.5 py-0.5 rounded hover:bg-white/10 text-[11px] font-mono text-zinc-300"
+            >
+              -1°
+            </button>
+            <button
+              type="button"
+              onClick={() => setRotacion((r) => normalizeRotationDeg(r - 0.5))}
+              title="Girar -0.5 grados"
+              className="px-1.5 py-0.5 rounded hover:bg-white/10 text-[11px] font-mono text-zinc-400 hidden md:inline"
+            >
+              -0.5°
+            </button>
+            <input
+              type="number"
+              step={0.5}
+              min={-180}
+              max={180}
+              value={rotacion}
+              aria-label="Ángulo en grados"
+              onChange={(e) => setRotacion(normalizeRotationDeg(Number(e.target.value)))}
+              className="w-14 bg-[#121216] border border-white/15 rounded px-1 py-0.5 text-center text-xs font-mono text-white focus:outline-none focus:border-red-500"
+            />
+            <span className="text-[11px] text-zinc-500 font-mono">°</span>
+            <button
+              type="button"
+              onClick={() => setRotacion((r) => normalizeRotationDeg(r + 0.5))}
+              title="Girar +0.5 grados"
+              className="px-1.5 py-0.5 rounded hover:bg-white/10 text-[11px] font-mono text-zinc-400 hidden md:inline"
+            >
+              +0.5°
+            </button>
+            <button
+              type="button"
+              onClick={() => setRotacion((r) => normalizeRotationDeg(r + 1))}
+              title="Girar +1 grado"
+              className="px-1.5 py-0.5 rounded hover:bg-white/10 text-[11px] font-mono text-zinc-300"
+            >
+              +1°
+            </button>
+            <button
+              type="button"
+              onClick={() => setRotacion((r) => normalizeRotationDeg(r + 90))}
+              title="Girar +90 grados"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 text-[11px] font-mono text-zinc-200 border-l border-white/10 ml-0.5 pl-2"
+            >
+              <RotateCw className="w-3 h-3" />
+              90°
+            </button>
+            {rotacion !== 0 && (
+              <button
+                type="button"
+                onClick={() => setRotacion(0)}
+                title="Restablecer ángulo a 0°"
+                className="p-0.5 rounded hover:bg-white/10 text-red-400"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            )}
+          </div>
 
           {canEdit && onSaveCropAndSize && documento.id > 0 && (
             <button
@@ -509,7 +583,7 @@ export function DocumentLightboxModal({
               onClick={() => persistPreferences()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 disabled:opacity-50 text-xs font-medium text-white whitespace-nowrap"
             >
-              {savingPref ? 'Guardando...' : 'Fijar tamaño y recorte'}
+              {savingPref ? 'Guardando...' : 'Fijar vista y giro'}
             </button>
           )}
         </div>

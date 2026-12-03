@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS documentos (
   persona_id INT UNSIGNED NULL,
   vehiculo_id INT UNSIGNED NULL,
   titulo VARCHAR(180) NOT NULL,
-  tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Tarjeta Sanitaria', 'Libro Familia', 'Declaración', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Factura / Garantía', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro',
+  tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Tarjeta Sanitaria', 'Libro Familia', 'Declaración', 'Hacienda', 'Generalitat', 'Ministerio del Interior', 'Aduanas', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Factura / Garantía', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro',
   es_principal_dni TINYINT(1) NOT NULL DEFAULT 0,
   archivo_url VARCHAR(500) NOT NULL,
   nombre_archivo VARCHAR(255) NULL,
@@ -100,11 +100,12 @@ CREATE TABLE IF NOT EXISTS documentos (
   crop_y DECIMAL(6,2) NOT NULL DEFAULT 0.00,
   crop_w DECIMAL(6,2) NOT NULL DEFAULT 100.00,
   crop_h DECIMAL(6,2) NOT NULL DEFAULT 100.00,
-  rotacion SMALLINT NOT NULL DEFAULT 0,
+  rotacion DECIMAL(6,2) NOT NULL DEFAULT 0.00,
   pagina_pdf SMALLINT UNSIGNED NOT NULL DEFAULT 1,
   preview_size VARCHAR(16) NOT NULL DEFAULT 'md',
   fecha_documento DATE NULL,
   fecha_caducidad DATE NULL,
+  aviso_silenciado TINYINT(1) NOT NULL DEFAULT 0,
   notas TEXT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_documentos_persona
@@ -195,4 +196,13 @@ CREATE TABLE IF NOT EXISTS notificaciones_enviadas (
   milestone VARCHAR(24) NOT NULL DEFAULT 'advance',
   sent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_notif (item_key, target_date, milestone)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS avisos_silenciados (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  item_key VARCHAR(120) NOT NULL,
+  target_date DATE NOT NULL,
+  motivo VARCHAR(255) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_silenciado (item_key, target_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

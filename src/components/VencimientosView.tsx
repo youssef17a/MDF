@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  BellOff,
   Cake,
   Calendar,
   Check,
@@ -54,20 +55,33 @@ export function VencimientosView({
   onOpenPersona,
   onOpenVehiculos,
 }: Props) {
-  const [filter, setFilter] = useState<'todos' | 'urgentes' | 'proximos' | 'recordatorios'>('todos');
+  const [filter, setFilter] = useState<
+    'todos' | 'urgentes' | 'proximos' | 'silenciados' | 'recordatorios'
+  >('todos');
+  const [busyKey, setBusyKey] = useState<string>('');
   const [modalOpen, setModalOpen] = useState<{ open: boolean; item?: Recordatorio | null }>({
     open: false,
   });
 
   const items = vencimientos?.items || [];
+  const silencedItems = vencimientos?.silenced || [];
   const birthdays = vencimientos?.birthdays || [];
-  const counts = vencimientos?.counts || { expired: 0, urgent7: 0, soon30: 0, totalUrgent: 0 };
+  const counts = vencimientos?.counts || {
+    expired: 0,
+    urgent7: 0,
+    soon30: 0,
+    totalUrgent: 0,
+    silenced: 0,
+  };
 
-  const filteredItems = items.filter((it) => {
-    if (filter === 'urgentes') return it.dias_restantes <= 7;
-    if (filter === 'proximos') return it.dias_restantes >= 0 && it.dias_restantes <= 30;
-    return true;
-  });
+  const filteredItems =
+    filter === 'silenciados'
+      ? silencedItems
+      : items.filter((it) => {
+          if (filter === 'urgentes') return it.dias_restantes <= 7;
+          if (filter === 'proximos') return it.dias_restantes >= 0 && it.dias_restantes <= 30;
+          return true;
+        });
 
   const handleToggleRec = async (id: number, advanceCycle = false) => {
     await apiFetch(`/api/recordatorios/${id}/toggle`, {
@@ -81,6 +95,41 @@ export function VencimientosView({
   const handleDeleteRec = async (id: number) => {
     await apiFetch(`/api/recordatorios/${id}`, { method: 'DELETE' });
     await onRefresh();
+  };
+
+  const handleSilence = async (it: ExpirationItem) => {
+    setBusyKey(it.key);
+    try {
+      await apiFetch('/api/vencimientos/silence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          key: it.key,
+          target_date: it.fecha_objetivo,
+          motivo: 'Ya renovado / aviso silenciado',
+        }),
+      });
+      await onRefresh();
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const handleUnsilence = async (it: ExpirationItem) => {
+    setBusyKey(it.key);
+    try {
+      await apiFetch('/api/vencimientos/unsilence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          key: it.key,
+          target_date: it.fecha_objetivo,
+        }),
+      });
+      await onRefresh();
+    } finally {
+      setBusyKey('');
+    }
   };
 
   const handleNavigate = (it: ExpirationItem) => {
@@ -183,6 +232,7 @@ export function VencimientosView({
           { id: 'todos', label: `Todos los vencimientos (${items.length})` },
           { id: 'urgentes', label: `Urgentes ≤ 7d (${counts.totalUrgent})` },
           { id: 'proximos', label: 'Próximos 30 días' },
+          { id: 'silenciados', label: `Silenciados (${silencedItems.length})` },
           { id: 'recordatorios', label: `Mis recordatorios (${recordatorios.length})` },
         ].map((f) => (
           <button
@@ -315,12 +365,20 @@ export function VencimientosView({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      {d <= 7 && <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                      {filter !== 'silenciados' && d <= 7 && (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      )}
+                      {filter === 'silenciados' && (
+                        <BellOff className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      )}
                       <span className="text-xs font-medium text-red-400">{it.tipo}</span>
                       <span className="text-zinc-600">·</span>
                       <span className="text-xs font-mono text-zinc-400">{it.fecha_objetivo}</span>
                     </div>
                     <div className="text-sm font-medium text-white mt-0.5 truncate">{it.titulo}</div>
+                    {filter === 'silenciados' && it.motivo_silencio && (
+                      <div className="text-xs text-zinc-500 mt-0.5">{it.motivo_silencio}</div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -328,7 +386,33 @@ export function VencimientosView({
                       {statusTxt}
                     </span>
 
-                    {canEdit && it.recordatorio_id && (
+                    {canEdit && filter === 'silenciados' ? (
+                      <button
+                        type="button"
+                        disabled={busyKey === it.key}
+                        onClick={() => handleUnsilence(it)}
+                        title="Volver a activar la notificación de caducidad"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-white/10 bg-[#09090B] hover:border-emerald-500/40 text-xs text-zinc-200 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Bell className="w-3.5 h-3.5 text-emerald-400" />
+                        Reactivar
+                      </button>
+                    ) : (
+                      canEdit && (
+                        <button
+                          type="button"
+                          disabled={busyKey === it.key}
+                          onClick={() => handleSilence(it)}
+                          title="Ya lo sé / Ya tengo otro renovado — dejar de avisar"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-white/10 bg-[#09090B] hover:border-amber-500/40 text-xs text-zinc-300 hover:text-white disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <BellOff className="w-3.5 h-3.5 text-amber-400" />
+                          Ya lo sé
+                        </button>
+                      )
+                    )}
+
+                    {canEdit && it.recordatorio_id && filter !== 'silenciados' && (
                       <button
                         type="button"
                         onClick={() => handleToggleRec(it.recordatorio_id!, false)}

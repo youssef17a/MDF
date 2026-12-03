@@ -2,10 +2,12 @@
 declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/config/db.php';
+require_once dirname(__DIR__) . '/config/reminders.php';
 
 $pdo = get_db();
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $targetId = $routeId ?? (isset($_GET['id']) && ctype_digit((string) $_GET['id']) ? (int) $_GET['id'] : 0);
+$subAction = $routeSub ?? '';
 
 function format_persona_list_row(array $row): array
 {
@@ -99,6 +101,34 @@ try {
 
     require_auth($pdo, ['editor', 'admin']);
 
+    if ($method === 'POST' && $subAction === 'send-email') {
+        if ($targetId <= 0) {
+            json_error('ID inválido', 400);
+        }
+        $data = read_json_body();
+        try {
+            $rawInput = $data['to_emails'] ?? '';
+            $toEmails = is_array($rawInput)
+                ? array_values(array_filter(array_map(fn($s) => trim((string) $s), $rawInput)))
+                : array_values(array_filter(array_map('trim', explode(',', (string) $rawInput))));
+            if (count($toEmails) === 0) {
+                $smtpCfg = get_smtp_settings_raw($pdo);
+                $toEmails = array_values(array_filter(array_map('trim', explode(',', (string) ($smtpCfg['recipients'] ?? '')))));
+            }
+            $res = send_persona_profile_email($pdo, $targetId, [
+                'toEmails' => $toEmails,
+                'includePersonal' => !array_key_exists('include_personal', $data) || !empty($data['include_personal']),
+                'includeExpirations' => !array_key_exists('include_expirations', $data) || !empty($data['include_expirations']),
+                'includeMedical' => !array_key_exists('include_medical', $data) || !empty($data['include_medical']),
+                'includeVehicles' => !array_key_exists('include_vehicles', $data) || !empty($data['include_vehicles']),
+                'customMessage' => isset($data['custom_message']) ? (string) $data['custom_message'] : null,
+            ]);
+            json_response($res);
+        } catch (Throwable $e) {
+            json_error($e->getMessage() ?: 'Error enviando ficha por correo.', 400);
+        }
+    }
+
     if ($method === 'POST') {
         $data = read_json_body();
         $nombre = trim((string) ($data['nombre'] ?? ''));
@@ -130,7 +160,7 @@ try {
             !empty($data['pasaporte_validez']) ? (string) $data['pasaporte_validez'] : null,
             !empty($data['carnet_validez']) ? (string) $data['carnet_validez'] : null,
             strtoupper(trim((string) ($data['seguridad_social'] ?? ''))),
-            trim((string) ($data['seguro_medico'] ?? '')),
+            trim((string) ($data['numero_tsi'] ?? $data['seguro_medico'] ?? '')),
             strtoupper(trim((string) ($data['grupo_sanguineo'] ?? ''))),
             trim((string) ($data['alergias'] ?? '')),
             trim((string) ($data['lugar_nacimiento'] ?? '')),
@@ -187,7 +217,7 @@ try {
             !empty($data['pasaporte_validez']) ? (string) $data['pasaporte_validez'] : null,
             !empty($data['carnet_validez']) ? (string) $data['carnet_validez'] : null,
             strtoupper(trim((string) ($data['seguridad_social'] ?? ''))),
-            trim((string) ($data['seguro_medico'] ?? '')),
+            trim((string) ($data['numero_tsi'] ?? $data['seguro_medico'] ?? '')),
             strtoupper(trim((string) ($data['grupo_sanguineo'] ?? ''))),
             trim((string) ($data['alergias'] ?? '')),
             trim((string) ($data['lugar_nacimiento'] ?? '')),

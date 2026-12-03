@@ -53,6 +53,7 @@ try {
 
         case 'personas':
             $routeId = ctype_digit($seg1) ? (int) $seg1 : null;
+            $routeSub = $seg2;
             require __DIR__ . '/personas.php';
             break;
 
@@ -80,6 +81,7 @@ try {
             break;
 
         case 'vencimientos':
+            $routeAction = $seg1; // '' | 'silence' | 'unsilence'
             require __DIR__ . '/vencimientos.php';
             break;
 

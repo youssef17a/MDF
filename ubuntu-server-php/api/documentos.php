@@ -15,6 +15,10 @@ const ALLOWED_TIPOS = [
     'Tarjeta Sanitaria',
     'Libro Familia',
     'Declaración',
+    'Hacienda',
+    'Generalitat',
+    'Ministerio del Interior',
+    'Aduanas',
     'Permiso Circulación',
     'ITV / Ficha Técnica',
     'Seguro',
@@ -168,14 +172,16 @@ try {
         $cropY = max(0.0, min(95.0, (float) ($_POST['crop_y'] ?? 0)));
         $cropW = max(5.0, min(100.0, (float) ($_POST['crop_w'] ?? 100)));
         $cropH = max(5.0, min(100.0, (float) ($_POST['crop_h'] ?? 100)));
-        $rotacion = (((int) ($_POST['rotacion'] ?? 0)) % 360 + 360) % 360;
+        $rotacion = normalize_rotation_deg($_POST['rotacion'] ?? 0);
         $paginaPdf = max(1, (int) ($_POST['pagina_pdf'] ?? 1));
+        $avRaw = $_POST['aviso_silenciado'] ?? '0';
+        $avisoSilenciado = ($avRaw === '1' || $avRaw === 'true' || $avRaw === true) ? 1 : 0;
         $defaultPreview = $tipo === 'Pasaporte' ? 'passport' : ($tipo === 'DNI' ? 'card' : 'md');
         $previewSize = substr(trim((string) ($_POST['preview_size'] ?? $defaultPreview)), 0, 16) ?: 'md';
 
         $stmt = $pdo->prepare('
-            INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, notas)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, aviso_silenciado, notas)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $stmt->execute([
             $personaId,
@@ -195,10 +201,19 @@ try {
             $previewSize,
             $fechaDoc !== '' ? $fechaDoc : null,
             $fechaCad !== '' ? $fechaCad : null,
+            $avisoSilenciado,
             $notas,
         ]);
 
         $newId = (int) $pdo->lastInsertId();
+        if ($avisoSilenciado === 1 && $fechaCad !== '') {
+            $silStmt = $pdo->prepare('
+                INSERT INTO avisos_silenciados (item_key, target_date, motivo)
+                VALUES (?, ?, ?)
+                ON DUPLICATE KEY UPDATE motivo = VALUES(motivo)
+            ');
+            $silStmt->execute(['documento:' . $newId, substr($fechaCad, 0, 10), 'Silenciado al subir el documento']);
+        }
         json_response(fetch_doc_with_joins($pdo, $newId), 201);
     }
 
@@ -213,7 +228,7 @@ try {
             $cy = max(0.0, min(98.0, (float) ($data['crop_y'] ?? 0)));
             $cw = max(2.0, min(100.0 - $cx, (float) ($data['crop_w'] ?? 100)));
             $ch = max(2.0, min(100.0 - $cy, (float) ($data['crop_h'] ?? 100)));
-            $rot = (((int) ($data['rotacion'] ?? 0)) % 360 + 360) % 360;
+            $rot = normalize_rotation_deg($data['rotacion'] ?? 0);
             $paginaPdf = max(1, (int) ($data['pagina_pdf'] ?? 1));
             $previewSize = substr(trim((string) ($data['preview_size'] ?? 'md')), 0, 16) ?: 'md';
 
@@ -227,35 +242,85 @@ try {
             $tipoRaw = trim((string) ($data['tipo'] ?? 'Otro'));
             $tipo = in_array($tipoRaw, ALLOWED_TIPOS, true) ? $tipoRaw : 'Otro';
 
-            $cur = $pdo->prepare('SELECT persona_id, vehiculo_id FROM documentos WHERE id = ?');
+            $cur = $pdo->prepare('SELECT persona_id, vehiculo_id, rotacion, preview_size, aviso_silenciado FROM documentos WHERE id = ?');
             $cur->execute([$targetId]);
             $docRow = $cur->fetch();
             if (!$docRow) {
                 json_error('Documento no encontrado.', 404);
             }
 
+            $personaId = array_key_exists('persona_id', $data)
+                ? (!empty($data['persona_id']) ? (int) $data['persona_id'] : null)
+                : ($docRow['persona_id'] !== null ? (int) $docRow['persona_id'] : null);
             $vehiculoId = array_key_exists('vehiculo_id', $data)
                 ? (!empty($data['vehiculo_id']) ? (int) $data['vehiculo_id'] : null)
                 : ($docRow['vehiculo_id'] !== null ? (int) $docRow['vehiculo_id'] : null);
-            $personaId = $docRow['persona_id'] !== null ? (int) $docRow['persona_id'] : null;
+
+            if ($personaId === null && $vehiculoId === null) {
+                json_error('El documento debe estar asignado al menos a una persona o a un vehículo.', 422);
+            }
+            if ($personaId !== null) {
+                $pCheck = $pdo->prepare('SELECT id FROM personas WHERE id = ?');
+                $pCheck->execute([$personaId]);
+                if (!$pCheck->fetch()) {
+                    json_error('La persona seleccionada no existe.', 404);
+                }
+            }
+            if ($vehiculoId !== null) {
+                $vCheck = $pdo->prepare('SELECT id FROM vehiculos WHERE id = ?');
+                $vCheck->execute([$vehiculoId]);
+                if (!$vCheck->fetch()) {
+                    json_error('El vehículo seleccionado no existe.', 404);
+                }
+            }
+
             $esPrincipal = ($personaId !== null && !empty($data['es_principal_dni'])) ? 1 : 0;
+            $rotacion = array_key_exists('rotacion', $data)
+                ? normalize_rotation_deg($data['rotacion'])
+                : normalize_rotation_deg($docRow['rotacion'] ?? 0);
+            $previewSize = array_key_exists('preview_size', $data)
+                ? (substr(trim((string) ($data['preview_size'] ?? 'md')), 0, 16) ?: 'md')
+                : (string) ($docRow['preview_size'] ?? 'md');
+            $avisoSilenciado = array_key_exists('aviso_silenciado', $data)
+                ? (!empty($data['aviso_silenciado']) ? 1 : 0)
+                : (int) ($docRow['aviso_silenciado'] ?? 0);
+            $fechaCad = !empty($data['fecha_caducidad']) ? (string) $data['fecha_caducidad'] : null;
 
             if ($esPrincipal === 1 && $personaId !== null) {
                 $clear = $pdo->prepare('UPDATE documentos SET es_principal_dni = 0 WHERE persona_id = ?');
                 $clear->execute([$personaId]);
             }
 
-            $stmt = $pdo->prepare('UPDATE documentos SET vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, fecha_caducidad = ?, notas = ? WHERE id = ?');
+            $stmt = $pdo->prepare('UPDATE documentos SET persona_id = ?, vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, fecha_caducidad = ?, aviso_silenciado = ?, preview_size = ?, rotacion = ?, notas = ? WHERE id = ?');
             $stmt->execute([
+                $personaId,
                 $vehiculoId,
                 $titulo,
                 $tipo,
                 $esPrincipal,
                 !empty($data['fecha_documento']) ? (string) $data['fecha_documento'] : null,
-                !empty($data['fecha_caducidad']) ? (string) $data['fecha_caducidad'] : null,
+                $fechaCad,
+                $avisoSilenciado,
+                $previewSize,
+                $rotacion,
                 trim((string) ($data['notas'] ?? '')),
                 $targetId,
             ]);
+
+            if (array_key_exists('aviso_silenciado', $data)) {
+                $itemKey = 'documento:' . $targetId;
+                if ($avisoSilenciado === 1 && $fechaCad !== null) {
+                    $silStmt = $pdo->prepare('
+                        INSERT INTO avisos_silenciados (item_key, target_date, motivo)
+                        VALUES (?, ?, ?)
+                        ON DUPLICATE KEY UPDATE motivo = VALUES(motivo)
+                    ');
+                    $silStmt->execute([$itemKey, substr($fechaCad, 0, 10), 'Silenciado desde parámetros del documento']);
+                } elseif ($avisoSilenciado === 0) {
+                    $delSil = $pdo->prepare('DELETE FROM avisos_silenciados WHERE item_key = ? OR item_key = ?');
+                    $delSil->execute([$itemKey, 'doc-' . $targetId]);
+                }
+            }
         }
 
         $updated = fetch_doc_with_joins($pdo, $targetId);

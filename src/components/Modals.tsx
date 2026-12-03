@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Upload, X } from 'lucide-react';
+import { RotateCw, Upload, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { autoTrimWhiteBorders, renderPdfPageToDataUrl } from '../lib/docImage';
+import { autoTrimWhiteBorders, normalizeRotationDeg, renderPdfPageToDataUrl } from '../lib/docImage';
 import { PREVIEW_SIZE_PRESETS } from '../lib/utils';
 import type {
   Documento,
@@ -20,6 +20,10 @@ const TIPOS_DOC: TipoDocumento[] = [
   'Tarjeta Sanitaria',
   'Libro Familia',
   'Declaración',
+  'Hacienda',
+  'Generalitat',
+  'Ministerio del Interior',
+  'Aduanas',
   'Permiso Circulación',
   'ITV / Ficha Técnica',
   'Seguro',
@@ -286,7 +290,7 @@ export function PersonaModal({
           <div className="text-xs font-semibold text-zinc-300">Datos Médicos y Emergencias</div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className={labelCls}>Nº Seguridad Social / TSI</label>
+              <label className={labelCls}>Nº Seguridad Social</label>
               <input
                 className={`${inputCls} font-mono uppercase`}
                 value={form.seguridad_social}
@@ -295,12 +299,12 @@ export function PersonaModal({
               />
             </div>
             <div>
-              <label className={labelCls}>Seguro médico privado</label>
+              <label className={labelCls}>Número TSI</label>
               <input
-                className={inputCls}
+                className={`${inputCls} font-mono uppercase`}
                 value={form.seguro_medico}
-                onChange={(e) => setForm({ ...form, seguro_medico: e.target.value })}
-                placeholder="Sanitas, Adeslas..."
+                onChange={(e) => setForm({ ...form, seguro_medico: e.target.value.toUpperCase() })}
+                placeholder="Número Tarjeta Sanitaria Individual"
               />
             </div>
             <div>
@@ -444,6 +448,7 @@ export function DocumentoUploadModal({
   );
   const [esPrincipal, setEsPrincipal] = useState(!defaultVehiculoId && initialPersonaId > 0);
   const [autoTrim, setAutoTrim] = useState(true);
+  const [avisoSilenciado, setAvisoSilenciado] = useState(false);
   const [previewSize, setPreviewSize] = useState<string>(defaultVehiculoId ? 'md' : 'card');
   const [fechaDocumento, setFechaDocumento] = useState('');
   const [fechaCaducidad, setFechaCaducidad] = useState('');
@@ -493,6 +498,7 @@ export function DocumentoUploadModal({
       fd.append('crop_w', String(autoCrop.w));
       fd.append('crop_h', String(autoCrop.h));
       fd.append('preview_size', previewSize);
+      fd.append('aviso_silenciado', avisoSilenciado ? '1' : '0');
       if (fechaDocumento) fd.append('fecha_documento', fechaDocumento);
       if (fechaCaducidad) fd.append('fecha_caducidad', fechaCaducidad);
       if (notas) fd.append('notas', notas);
@@ -672,6 +678,17 @@ export function DocumentoUploadModal({
               Mostrar como documento principal al abrir la ficha
             </label>
           )}
+          {fechaCaducidad && (
+            <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={avisoSilenciado}
+                onChange={(e) => setAvisoSilenciado(e.target.checked)}
+                className="rounded border-white/20 bg-[#09090B] accent-red-600"
+              />
+              Silenciar alerta de caducidad (archivo histórico o ya renovado)
+            </label>
+          )}
         </div>
 
         <div>
@@ -732,51 +749,79 @@ export function DocumentoUploadModal({
 
 export function DocumentoEditModal({
   doc,
+  personas = [],
   vehiculos = [],
   onClose,
   onSaved,
 }: {
   doc: Documento;
+  personas?: Persona[];
   vehiculos?: Vehiculo[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [titulo, setTitulo] = useState(doc.titulo);
   const [tipo, setTipo] = useState<TipoDocumento>(doc.tipo);
+  const [personaId, setPersonaId] = useState<number>(doc.persona_id || 0);
   const [vehiculoId, setVehiculoId] = useState<number>(doc.vehiculo_id || 0);
   const [esPrincipal, setEsPrincipal] = useState(doc.es_principal_dni === 1);
+  const [previewSize, setPreviewSize] = useState<string>(
+    doc.preview_size || (doc.tipo === 'Pasaporte' ? 'passport' : doc.tipo === 'DNI' ? 'card' : 'md')
+  );
+  const [rotacion, setRotacion] = useState<number>(normalizeRotationDeg(Number(doc.rotacion ?? 0)));
   const [fechaDocumento, setFechaDocumento] = useState(doc.fecha_documento || '');
   const [fechaCaducidad, setFechaCaducidad] = useState(doc.fecha_caducidad || '');
+  const [avisoSilenciado, setAvisoSilenciado] = useState(Number(doc.aviso_silenciado ?? 0) === 1);
   const [notas, setNotas] = useState(doc.notas || '');
+  const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (personaId === 0 && vehiculoId === 0) {
+      setError('El documento debe estar asignado al menos a una persona o a un vehículo.');
+      return;
+    }
+    setError('');
     setSaving(true);
     try {
-      await apiFetch(`/api/documentos/${doc.id}`, {
+      const res = await apiFetch(`/api/documentos/${doc.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          persona_id: personaId > 0 ? personaId : null,
           vehiculo_id: vehiculoId > 0 ? vehiculoId : null,
           titulo,
           tipo,
-          es_principal_dni: doc.persona_id ? esPrincipal : false,
+          es_principal_dni: personaId > 0 ? esPrincipal : false,
+          preview_size: previewSize,
+          rotacion: normalizeRotationDeg(rotacion),
           fecha_documento: fechaDocumento,
           fecha_caducidad: fechaCaducidad,
+          aviso_silenciado: avisoSilenciado,
           notas,
         }),
       });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo actualizar el documento');
       onSaved();
       onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error guardando parámetros');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <ModalShell title="Editar Metadatos del Documento" onClose={onClose}>
+    <ModalShell title="Editar Parámetros del Documento" onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
         <div>
           <label className={labelCls}>Título *</label>
           <input
@@ -786,7 +831,8 @@ export function DocumentoEditModal({
             onChange={(e) => setTitulo(e.target.value)}
           />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label className={labelCls}>Tipo</label>
             <select
@@ -799,6 +845,23 @@ export function DocumentoEditModal({
                   {t}
                 </option>
               ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Tamaño vista previa</label>
+            <select
+              className={inputCls}
+              value={previewSize}
+              onChange={(e) => setPreviewSize(e.target.value)}
+            >
+              {PREVIEW_SIZE_PRESETS.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.label}
+                </option>
+              ))}
+              {!PREVIEW_SIZE_PRESETS.some((p) => p.key === previewSize) && previewSize && (
+                <option value={previewSize}>Personalizado ({previewSize})</option>
+              )}
             </select>
           </div>
           <div>
@@ -820,34 +883,113 @@ export function DocumentoEditModal({
             />
           </div>
         </div>
-        {vehiculos.length > 0 && (
-          <div>
-            <label className={labelCls}>Vehículo asociado (opcional)</label>
-            <select
-              className={inputCls}
-              value={vehiculoId}
-              onChange={(e) => setVehiculoId(Number(e.target.value))}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {personas.length > 0 && (
+            <div>
+              <label className={labelCls}>Persona asociada</label>
+              <select
+                className={inputCls}
+                value={personaId}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setPersonaId(next);
+                  if (next === 0) setEsPrincipal(false);
+                }}
+              >
+                <option value={0}>Ninguna (solo vehículo)</option>
+                {personas.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.apellidos}, {p.nombre} ({p.dni})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {vehiculos.length > 0 && (
+            <div>
+              <label className={labelCls}>Vehículo asociado (opcional)</label>
+              <select
+                className={inputCls}
+                value={vehiculoId}
+                onChange={(e) => setVehiculoId(Number(e.target.value))}
+              >
+                <option value={0}>Ninguno</option>
+                {vehiculos.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.matricula} — {v.marca} {v.modelo}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        <div>
+          <label className={labelCls}>Rotación / Enderezado (grados)</label>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="number"
+              step={0.5}
+              min={-180}
+              max={180}
+              className="w-24 bg-[#09090B] border border-white/10 rounded-lg px-3 py-1.5 text-sm font-mono text-zinc-100 focus:outline-none focus:border-red-500"
+              value={rotacion}
+              onChange={(e) => setRotacion(normalizeRotationDeg(Number(e.target.value)))}
+            />
+            {[-5, -1, -0.5, 0.5, 1, 5].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setRotacion((r) => normalizeRotationDeg(r + d))}
+                className="px-2 py-1 rounded bg-[#09090B] border border-white/10 hover:border-red-500/40 text-xs font-mono text-zinc-300"
+              >
+                {d > 0 ? `+${d}°` : `${d}°`}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setRotacion((r) => normalizeRotationDeg(r + 90))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#09090B] border border-white/10 hover:border-red-500/40 text-xs font-mono text-zinc-200"
             >
-              <option value={0}>Ninguno</option>
-              {vehiculos.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.matricula} — {v.marca} {v.modelo}
-                </option>
-              ))}
-            </select>
+              <RotateCw className="w-3 h-3" /> +90°
+            </button>
+            {rotacion !== 0 && (
+              <button
+                type="button"
+                onClick={() => setRotacion(0)}
+                className="text-xs text-red-400 hover:text-red-300 ml-1"
+              >
+                0°
+              </button>
+            )}
           </div>
-        )}
-        {doc.persona_id !== null && (
+        </div>
+
+        <div className="space-y-2 pt-1">
+          {personaId > 0 && (
+            <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={esPrincipal}
+                onChange={(e) => setEsPrincipal(e.target.checked)}
+                className="accent-red-600"
+              />
+              Marcar como DNI / documento principal de esta persona
+            </label>
+          )}
           <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer">
             <input
               type="checkbox"
-              checked={esPrincipal}
-              onChange={(e) => setEsPrincipal(e.target.checked)}
+              checked={avisoSilenciado}
+              onChange={(e) => setAvisoSilenciado(e.target.checked)}
               className="accent-red-600"
             />
-            Marcar como DNI / documento principal de esta persona
+            Ya lo sé / Silenciar aviso de caducidad (ya renovado o archivo histórico)
           </label>
-        )}
+        </div>
+
         <div>
           <label className={labelCls}>Notas</label>
           <textarea
@@ -868,9 +1010,156 @@ export function DocumentoEditModal({
           <button
             type="submit"
             disabled={saving}
-            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-medium text-white"
+            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-sm font-medium text-white"
           >
-            {saving ? 'Guardando...' : 'Actualizar'}
+            {saving ? 'Guardando...' : 'Actualizar parámetros'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function SendPersonaEmailModal({
+  persona,
+  onClose,
+}: {
+  persona: Persona;
+  onClose: () => void;
+}) {
+  const [toEmails, setToEmails] = useState(persona.email || '');
+  const [includePersonal, setIncludePersonal] = useState(true);
+  const [includeExpirations, setIncludeExpirations] = useState(true);
+  const [includeMedical, setIncludeMedical] = useState(true);
+  const [includeVehicles, setIncludeVehicles] = useState(true);
+  const [customMessage, setCustomMessage] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    setSending(true);
+    try {
+      const res = await apiFetch(`/api/personas/${persona.id}/send-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to_emails: toEmails.trim() || undefined,
+          include_personal: includePersonal,
+          include_expirations: includeExpirations,
+          include_medical: includeMedical,
+          include_vehicles: includeVehicles,
+          custom_message: customMessage.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo enviar el correo');
+      setSuccessMsg(data.message || 'Ficha enviada correctamente.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error enviando correo');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title={`Enviar ficha completa — ${persona.nombre} ${persona.apellidos}`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+        {successMsg && (
+          <div className="p-3 rounded-lg bg-emerald-950/50 border border-emerald-500/40 text-xs text-emerald-200">
+            {successMsg}
+          </div>
+        )}
+
+        <div>
+          <label className={labelCls}>Destinatarios (separados por comas)</label>
+          <input
+            className={inputCls}
+            value={toEmails}
+            onChange={(e) => setToEmails(e.target.value)}
+            placeholder="ejemplo@correo.com, otro@correo.com (si se deja vacío usa los de alertas SMTP)"
+          />
+          <p className="text-[11px] text-zinc-500 mt-1">
+            Utiliza la configuración SMTP guardada en Administración.
+          </p>
+        </div>
+
+        <div className="p-3.5 rounded-lg bg-[#09090B] border border-white/10 space-y-2">
+          <div className="text-xs font-medium text-zinc-300 mb-1">Información a incluir</div>
+          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includePersonal}
+              onChange={(e) => setIncludePersonal(e.target.checked)}
+              className="accent-red-600"
+            />
+            Datos personales, contacto, DNI, soporte y pasaporte
+          </label>
+          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeExpirations}
+              onChange={(e) => setIncludeExpirations(e.target.checked)}
+              className="accent-red-600"
+            />
+            Todas las fechas de caducidad (DNI, pasaporte, carnet, documentos e ITV/seguro)
+          </label>
+          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeMedical}
+              onChange={(e) => setIncludeMedical(e.target.checked)}
+              className="accent-red-600"
+            />
+            Datos médicos (Nº Seguridad Social, Número TSI, grupo sanguíneo y alergias)
+          </label>
+          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeVehicles}
+              onChange={(e) => setIncludeVehicles(e.target.checked)}
+              className="accent-red-600"
+            />
+            Vehículos asignados (matrícula, póliza e ITV)
+          </label>
+        </div>
+
+        <div>
+          <label className={labelCls}>Mensaje adicional (opcional)</label>
+          <textarea
+            rows={2}
+            className={inputCls}
+            value={customMessage}
+            onChange={(e) => setCustomMessage(e.target.value)}
+            placeholder="Nota personal para incluir en la cabecera del correo..."
+          />
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-white/10 text-sm text-zinc-300 hover:bg-white/5"
+          >
+            Cerrar
+          </button>
+          <button
+            type="submit"
+            disabled={sending}
+            className="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-sm font-medium text-white"
+          >
+            {sending ? 'Enviando...' : 'Enviar ficha por correo'}
           </button>
         </div>
       </form>

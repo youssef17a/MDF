@@ -135,9 +135,18 @@ export async function autoTrimWhiteBorders(
   };
 }
 
+export function normalizeRotationDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  let val = deg % 360;
+  if (val <= -180) val += 360;
+  if (val > 180) val -= 360;
+  const rounded = Math.round(val * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
 /**
  * Renderiza únicamente la región recortada y rotada a un DataURL limpio,
- * eliminando por completo el fondo blanco o sobrante.
+ * eliminando por completo el fondo blanco o sobrante y permitiendo giro fino en grados.
  */
 export async function renderCroppedDataUrl(
   imageSrc: string,
@@ -150,12 +159,27 @@ export async function renderCroppedDataUrl(
   const sw = Math.max(8, (Math.min(100 - crop.x, crop.w) / 100) * img.naturalWidth);
   const sh = Math.max(8, (Math.min(100 - crop.y, crop.h) / 100) * img.naturalHeight);
 
-  const rot = (((crop.rotacion || 0) % 360) + 360) % 360;
-  const swap = rot === 90 || rot === 270;
+  const rot = normalizeRotationDeg(crop.rotacion || 0);
+  const rad = (rot * Math.PI) / 180;
+  const absCos = Math.abs(Math.cos(rad));
+  const absSin = Math.abs(Math.sin(rad));
+
+  let outW: number;
+  let outH: number;
+  if (rot === 0 || Math.abs(rot) === 180) {
+    outW = Math.round(sw);
+    outH = Math.round(sh);
+  } else if (Math.abs(rot) === 90) {
+    outW = Math.round(sh);
+    outH = Math.round(sw);
+  } else {
+    outW = Math.max(8, Math.round(sw * absCos + sh * absSin));
+    outH = Math.max(8, Math.round(sw * absSin + sh * absCos));
+  }
 
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(swap ? sh : sw);
-  canvas.height = Math.round(swap ? sw : sh);
+  canvas.width = outW;
+  canvas.height = outH;
 
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('No se pudo crear el canvas');
@@ -166,7 +190,7 @@ export async function renderCroppedDataUrl(
   ctx.filter = `brightness(${b}%) contrast(${c}%) grayscale(${g}%)`;
 
   ctx.translate(canvas.width / 2, canvas.height / 2);
-  ctx.rotate((rot * Math.PI) / 180);
+  ctx.rotate(rad);
   ctx.drawImage(img, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
 
   return {

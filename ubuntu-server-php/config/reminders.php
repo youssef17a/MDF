@@ -21,7 +21,33 @@ function compute_days_diff(?string $dateStr): ?int
 function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): array
 {
     $items = [];
+    $silenced = [];
     $birthdays = [];
+
+    $silencedMap = [];
+    try {
+        foreach ($pdo->query('SELECT item_key, target_date, motivo FROM avisos_silenciados')->fetchAll() as $s) {
+            $mapKey = (string) $s['item_key'] . '::' . substr((string) $s['target_date'], 0, 10);
+            $silencedMap[$mapKey] = (string) ($s['motivo'] ?? '');
+        }
+    } catch (Throwable $e) {
+        // Ignorar si la tabla aún no ha sido migrada
+    }
+
+    $pushItem = function (array $item, bool $docSilenced = false) use (&$items, &$silenced, $silencedMap): void {
+        $mapKey = $item['key'] . '::' . $item['fecha_objetivo'];
+        $hasMap = array_key_exists($mapKey, $silencedMap);
+        if ($docSilenced || $hasMap) {
+            $item['silenciado'] = true;
+            $item['motivo_silencio'] = $hasMap && $silencedMap[$mapKey] !== ''
+                ? $silencedMap[$mapKey]
+                : 'Ya renovado / Enterado';
+            $silenced[] = $item;
+        } else {
+            $item['silenciado'] = false;
+            $items[] = $item;
+        }
+    };
 
     // 1. Personas: DNI, Pasaporte, Carnet de conducir y Cumpleaños
     $personas = $pdo->query('SELECT id, nombre, apellidos, parentesco, dni, email, fecha_nacimiento, fecha_validez, pasaporte_num, pasaporte_validez, carnet_validez FROM personas ORDER BY apellidos ASC, nombre ASC')->fetchAll();
@@ -38,7 +64,7 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
         foreach ($checks as $c) {
             $days = compute_days_diff($c['fecha'] !== null ? (string) $c['fecha'] : null);
             if ($days !== null) {
-                $items[] = [
+                $pushItem([
                     'key'                => 'persona-' . $c['sub'] . ':' . $pid,
                     'tipo'               => $c['tipo'],
                     'titulo'             => $c['label'],
@@ -52,7 +78,7 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
                     'vehiculo_matricula' => null,
                     'documento_id'       => null,
                     'recordatorio_id'    => null,
-                ];
+                ]);
             }
         }
 
@@ -102,7 +128,7 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
 
         $itvDays = compute_days_diff($v['fecha_itv'] !== null ? (string) $v['fecha_itv'] : null);
         if ($itvDays !== null) {
-            $items[] = [
+            $pushItem([
                 'key'                => 'vehiculo-itv:' . $vid,
                 'tipo'               => 'ITV',
                 'titulo'             => 'ITV — ' . $vehDesc,
@@ -116,12 +142,12 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
                 'vehiculo_matricula' => $v['matricula'],
                 'documento_id'       => null,
                 'recordatorio_id'    => null,
-            ];
+            ]);
         }
 
         $segDays = compute_days_diff($v['fecha_seguro'] !== null ? (string) $v['fecha_seguro'] : null);
         if ($segDays !== null) {
-            $items[] = [
+            $pushItem([
                 'key'                => 'vehiculo-seguro:' . $vid,
                 'tipo'               => 'Seguro Vehículo',
                 'titulo'             => 'Seguro' . ($v['seguro_compania'] ? ' (' . $v['seguro_compania'] . ')' : '') . ' — ' . $vehDesc,
@@ -135,7 +161,7 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
                 'vehiculo_matricula' => $v['matricula'],
                 'documento_id'       => null,
                 'recordatorio_id'    => null,
-            ];
+            ]);
         }
     }
 
@@ -143,7 +169,7 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
     $docs = $pdo->query('
         SELECT d.id,
                COALESCE(d.persona_id, v.persona_id) AS resolved_persona_id,
-               d.vehiculo_id, d.titulo, d.tipo, d.fecha_caducidad,
+               d.vehiculo_id, d.titulo, d.tipo, d.fecha_caducidad, d.aviso_silenciado,
                COALESCE(CONCAT(p.nombre, " ", p.apellidos), CONCAT(vp.nombre, " ", vp.apellidos)) AS persona_nombre,
                COALESCE(NULLIF(TRIM(p.email), ""), NULLIF(TRIM(vp.email), "")) AS persona_email,
                v.matricula AS vehiculo_matricula
@@ -159,7 +185,7 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
         $docDays = compute_days_diff((string) $d['fecha_caducidad']);
         if ($docDays !== null) {
             $owner = $d['persona_nombre'] ?: ($d['vehiculo_matricula'] ?: '');
-            $items[] = [
+            $pushItem([
                 'key'                => 'documento:' . $did,
                 'tipo'               => 'Documento (' . $d['tipo'] . ')',
                 'titulo'             => $d['titulo'] . ($owner ? ' — ' . $owner : ''),
@@ -173,7 +199,7 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
                 'vehiculo_matricula' => $d['vehiculo_matricula'] ?? null,
                 'documento_id'       => $did,
                 'recordatorio_id'    => null,
-            ];
+            ], !empty($d['aviso_silenciado']));
         }
     }
 
@@ -195,7 +221,7 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
         $rid = (int) $r['id'];
         $recDays = compute_days_diff((string) $r['fecha_vencimiento']);
         if ($recDays !== null) {
-            $items[] = [
+            $pushItem([
                 'key'                => 'recordatorio:' . $rid,
                 'tipo'               => 'Recordatorio · ' . $r['categoria'],
                 'titulo'             => $r['titulo'],
@@ -209,11 +235,12 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
                 'vehiculo_matricula' => $r['vehiculo_matricula'] ?? null,
                 'documento_id'       => null,
                 'recordatorio_id'    => $rid,
-            ];
+            ]);
         }
     }
 
     usort($items, fn(array $a, array $b) => $a['dias_restantes'] <=> $b['dias_restantes']);
+    usort($silenced, fn(array $a, array $b) => $a['dias_restantes'] <=> $b['dias_restantes']);
     usort($birthdays, fn(array $a, array $b) => $a['dias_restantes'] <=> $b['dias_restantes']);
 
     $expired = 0;
@@ -231,12 +258,14 @@ function collect_family_expirations(PDO $pdo, int $defaultAdvanceDays = 7): arra
 
     return [
         'items'     => $items,
+        'silenced'  => $silenced,
         'birthdays' => $birthdays,
         'counts'    => [
             'expired'     => $expired,
             'urgent7'     => $urgent7,
             'soon30'      => $soon30,
             'totalUrgent' => $expired + $urgent7,
+            'silenced'    => count($silenced),
         ],
     ];
 }
@@ -527,3 +556,190 @@ function dispatch_due_reminders(PDO $pdo, bool $force = false): array
         throw $e;
     }
 }
+
+function send_persona_profile_email(PDO $pdo, int $personaId, array $options): array
+{
+    $stmt = $pdo->prepare('SELECT * FROM personas WHERE id = ? LIMIT 1');
+    $stmt->execute([$personaId]);
+    $persona = $stmt->fetch();
+    if (!$persona) {
+        throw new RuntimeException('Persona no encontrada.');
+    }
+
+    $cfg = get_smtp_settings_raw($pdo);
+    if (empty($cfg['host']) || empty($cfg['from_email'])) {
+        throw new RuntimeException('El correo SMTP aún no está configurado. Pide a un administrador que configure el servidor en Administración -> Correo SMTP.');
+    }
+
+    $rawTo = $options['toEmails'] ?? [];
+    $recipients = [];
+    foreach ($rawTo as $addr) {
+        $e = trim((string) $addr);
+        if ($e !== '' && filter_var($e, FILTER_VALIDATE_EMAIL)) {
+            $recipients[] = $e;
+        }
+    }
+    if (count($recipients) === 0) {
+        throw new InvalidArgumentException('Debes indicar al menos un correo electrónico destinatario válido.');
+    }
+
+    $includePersonal = !isset($options['includePersonal']) || !empty($options['includePersonal']);
+    $includeExpirations = !isset($options['includeExpirations']) || !empty($options['includeExpirations']);
+    $includeMedical = !isset($options['includeMedical']) || !empty($options['includeMedical']);
+    $includeVehicles = !isset($options['includeVehicles']) || !empty($options['includeVehicles']);
+    $customMessage = trim((string) ($options['customMessage'] ?? ''));
+
+    $docsStmt = $pdo->prepare('SELECT id, titulo, tipo, fecha_documento, fecha_caducidad, aviso_silenciado FROM documentos WHERE persona_id = ? ORDER BY es_principal_dni DESC, id DESC');
+    $docsStmt->execute([$personaId]);
+    $docs = $docsStmt->fetchAll();
+
+    $vehStmt = $pdo->prepare('SELECT matricula, marca, modelo, anio, bastidor, fecha_itv, fecha_seguro, seguro_compania, num_poliza, estado FROM vehiculos WHERE persona_id = ? ORDER BY id DESC');
+    $vehStmt->execute([$personaId]);
+    $vehiculos = $vehStmt->fetchAll();
+
+    $fullName = trim((string) ($persona['nombre'] ?? '') . ' ' . (string) ($persona['apellidos'] ?? ''));
+    $textLines = [
+        'MDF — Archivo Familiar: Ficha de ' . $fullName,
+        str_repeat('=', 62),
+        '',
+    ];
+    $htmlSections = [];
+
+    if ($customMessage !== '') {
+        $textLines[] = $customMessage;
+        $textLines[] = '';
+        $htmlSections[] = '<div style="margin-bottom:16px;padding:12px 14px;border-radius:8px;background:#18181b;border-left:3px solid #dc2626;color:#e4e4d7;font-size:13px;">'
+            . htmlspecialchars($customMessage, ENT_QUOTES, 'UTF-8') . '</div>';
+    }
+
+    $fmtDateStatus = function (?string $dateStr): string {
+        $raw = trim((string) ($dateStr ?? ''));
+        if ($raw === '') {
+            return 'Sin fecha';
+        }
+        $diff = compute_days_diff($raw);
+        if ($diff === null) {
+            return $raw;
+        }
+        if ($diff < 0) {
+            return $raw . ' (Caducado hace ' . abs($diff) . 'd)';
+        }
+        if ($diff === 0) {
+            return $raw . ' (Caduca hoy)';
+        }
+        if ($diff <= 30) {
+            return $raw . ' (en ' . $diff . 'd)';
+        }
+        return $raw;
+    };
+
+    $renderSection = function (string $title, array $rows) use (&$textLines, &$htmlSections): void {
+        $textLines[] = mb_strtoupper($title);
+        $trs = '';
+        foreach ($rows as [$k, $v]) {
+            $textLines[] = sprintf('• %s: %s', $k, $v);
+            $trs .= sprintf(
+                '<tr><td style="padding:8px 12px;border-bottom:1px solid #27272a;color:#a1a1aa;font-size:12px;width:40%%;">%s</td><td style="padding:8px 12px;border-bottom:1px solid #27272a;color:#f4f4f5;font-size:13px;">%s</td></tr>',
+                htmlspecialchars((string) $k, ENT_QUOTES, 'UTF-8'),
+                htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8')
+            );
+        }
+        $textLines[] = '';
+        $htmlSections[] = '<h2 style="margin:18px 0 8px;color:#f87171;font-size:14px;">'
+            . htmlspecialchars($title, ENT_QUOTES, 'UTF-8')
+            . '</h2><table style="width:100%;border-collapse:collapse;background:#09090B;border:1px solid #27272a;"><tbody>'
+            . $trs . '</tbody></table>';
+    };
+
+    if ($includePersonal) {
+        $domParts = array_filter([
+            $persona['direccion'] ?? '',
+            $persona['codigo_postal'] ?? '',
+            $persona['ciudad'] ?? '',
+        ], fn($x) => trim((string) $x) !== '');
+        $dom = count($domParts) > 0 ? implode(', ', $domParts) : '—';
+        $pRows = [
+            ['Nombre completo', $fullName],
+            ['Parentesco', (string) ($persona['parentesco'] ?: '—')],
+            ['DNI / NIE', (string) ($persona['dni'] ?: '—')],
+            ['Nº Soporte (IDES)', (string) ($persona['num_soporte'] ?: '—')],
+            ['Fecha de nacimiento', (string) ($persona['fecha_nacimiento'] ?: '—')],
+            ['Lugar de nacimiento', (string) ($persona['lugar_nacimiento'] ?: '—')],
+            ['Nacionalidad', (string) ($persona['nacionalidad'] ?: '—')],
+            ['Teléfono', (string) ($persona['telefono'] ?: '—')],
+            ['Correo electrónico', (string) ($persona['email'] ?: '—')],
+            ['Domicilio', $dom],
+        ];
+        if (!empty($persona['notas'])) {
+            $pRows[] = ['Notas', (string) $persona['notas']];
+        }
+        $renderSection('Datos personales y de contacto', $pRows);
+    }
+
+    if ($includeExpirations) {
+        $expRows = [
+            ['Caducidad DNI', $fmtDateStatus($persona['fecha_validez'] ?? null)],
+            ['Pasaporte' . (!empty($persona['pasaporte_num']) ? ' (' . $persona['pasaporte_num'] . ')' : ''), $fmtDateStatus($persona['pasaporte_validez'] ?? null)],
+            ['Caducidad Carnet Conducir', $fmtDateStatus($persona['carnet_validez'] ?? null)],
+        ];
+        foreach ($docs as $d) {
+            $tag = '[' . $d['tipo'] . '] ' . $d['titulo'];
+            if (!empty($d['fecha_caducidad'])) {
+                $val = $fmtDateStatus((string) $d['fecha_caducidad']) . (!empty($d['aviso_silenciado']) ? ' [Silenciado]' : '');
+            } elseif (!empty($d['fecha_documento'])) {
+                $val = 'Emitido: ' . $d['fecha_documento'];
+            } else {
+                $val = 'Archivado sin caducidad';
+            }
+            $expRows[] = [$tag, $val];
+        }
+        $renderSection('Fechas de caducidad y documentos', $expRows);
+    }
+
+    if ($includeMedical) {
+        $renderSection('Salud y emergencias', [
+            ['Nº Seguridad Social', (string) ($persona['seguridad_social'] ?: '—')],
+            ['Número TSI', (string) ($persona['seguro_medico'] ?: '—')],
+            ['Grupo sanguíneo', (string) ($persona['grupo_sanguineo'] ?: '—')],
+            ['Alergias / Avisos', (string) ($persona['alergias'] ?: 'Ninguna registrada')],
+        ]);
+    }
+
+    if ($includeVehicles && count($vehiculos) > 0) {
+        $vehRows = [];
+        foreach ($vehiculos as $v) {
+            $desc = sprintf(
+                'Estado: %s · ITV: %s · Seguro: %s%s · Cad. seguro: %s',
+                $v['estado'],
+                $fmtDateStatus($v['fecha_itv'] ?? null),
+                $v['seguro_compania'] ?: 'Sin indicar',
+                !empty($v['num_poliza']) ? ' (Pól. ' . $v['num_poliza'] . ')' : '',
+                $fmtDateStatus($v['fecha_seguro'] ?? null)
+            );
+            $vehRows[] = [$v['matricula'] . ' (' . $v['marca'] . ' ' . $v['modelo'] . ')', $desc];
+        }
+        $renderSection('Vehículos asignados', $vehRows);
+    }
+
+    $smtpPayload = [
+        'host'       => $cfg['host'],
+        'port'       => (int) $cfg['port'],
+        'encryption' => $cfg['encryption'],
+        'username'   => $cfg['username'],
+        'password'   => decrypt_secret($cfg['password_enc'] ?? null),
+        'from_email' => $cfg['from_email'],
+        'from_name'  => $cfg['from_name'] ?: 'MDF — Archivo Familiar',
+    ];
+
+    $subject = 'MDF — Ficha y fechas de ' . $fullName;
+    $htmlBody = '<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#09090B;font-family:Arial,sans-serif;color:#f4f4f5;">'
+        . '<div style="max-width:660px;margin:0 auto;background:#121216;border:1px solid #27272a;border-radius:12px;overflow:hidden;">'
+        . '<div style="background:#dc2626;padding:18px 24px;"><h1 style="margin:0;color:#ffffff;font-size:18px;">MDF — Ficha familiar de ' . htmlspecialchars($fullName, ENT_QUOTES, 'UTF-8') . '</h1></div>'
+        . '<div style="padding:20px 24px;">' . implode('', $htmlSections)
+        . '<p style="margin:20px 0 0;color:#71717a;font-size:12px;">Enviado desde MDF — Archivo Familiar.</p>'
+        . '</div></div></body></html>';
+
+    send_smtp_email($smtpPayload, $recipients, $subject, implode("\n", $textLines), $htmlBody);
+    return ['ok' => true, 'sentTo' => $recipients];
+}
+

@@ -17,6 +17,7 @@ import { downloadAuthenticatedFile, fetchAuthenticatedBlobUrl } from '../lib/api
 import {
   autoTrimWhiteBorders,
   isPdfDocument,
+  normalizeRotationDeg,
   renderCroppedDataUrl,
   renderPdfPageToDataUrl,
 } from '../lib/docImage';
@@ -87,6 +88,7 @@ export function DocumentCropViewer({
 
   const [draft, setDraft] = useState<CropBox>({ x: 0, y: 0, w: 100, h: 100 });
   const [rotacion, setRotacion] = useState(0);
+  const [editLivePreviewUrl, setEditLivePreviewUrl] = useState('');
   const [previewSize, setPreviewSize] = useState('md');
   const stageRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragMode | null>(null);
@@ -104,7 +106,7 @@ export function DocumentCropViewer({
         w: Math.max(4, Number(activeDoc.crop_w ?? 100)),
         h: Math.max(4, Number(activeDoc.crop_h ?? 100)),
       });
-      setRotacion(Number(activeDoc.rotacion ?? 0));
+      setRotacion(normalizeRotationDeg(Number(activeDoc.rotacion ?? 0)));
       setPageNum(Number(activeDoc.pagina_pdf ?? 1));
       setPreviewSize(
         activeDoc.preview_size ||
@@ -112,6 +114,19 @@ export function DocumentCropViewer({
       );
     }
   }, [activeDoc?.id]);
+
+  // Mantener sincronizado el ángulo/recorte si se actualiza desde fuera mientras no se edita
+  useEffect(() => {
+    if (activeDoc && !isEditingCrop) {
+      setRotacion(normalizeRotationDeg(Number(activeDoc.rotacion ?? 0)));
+      setDraft({
+        x: Number(activeDoc.crop_x ?? 0),
+        y: Number(activeDoc.crop_y ?? 0),
+        w: Math.max(4, Number(activeDoc.crop_w ?? 100)),
+        h: Math.max(4, Number(activeDoc.crop_h ?? 100)),
+      });
+    }
+  }, [activeDoc?.rotacion, activeDoc?.crop_x, activeDoc?.crop_y, activeDoc?.crop_w, activeDoc?.crop_h, isEditingCrop]);
 
   // Permitir abrir el modo edición desde el Lightbox
   useEffect(() => {
@@ -122,6 +137,7 @@ export function DocumentCropViewer({
         w: Math.max(4, Number(activeDoc.crop_w ?? 100)),
         h: Math.max(4, Number(activeDoc.crop_h ?? 100)),
       });
+      setRotacion(normalizeRotationDeg(Number(activeDoc.rotacion ?? 0)));
       setShowFullUnclipped(false);
       setIsEditingCrop(true);
     }
@@ -184,7 +200,7 @@ export function DocumentCropViewer({
 
     renderCroppedDataUrl(sourceUrl, {
       ...activeCrop,
-      rotacion: Number(activeDoc?.rotacion ?? 0),
+      rotacion: normalizeRotationDeg(Number(activeDoc?.rotacion ?? 0)),
     })
       .then((res) => {
         if (!cancelled) {
@@ -207,6 +223,26 @@ export function DocumentCropViewer({
     activeCrop.h,
     activeDoc?.rotacion,
   ]);
+
+  // Vista en vivo del resultado mientras se gira o recorta
+  useEffect(() => {
+    if (!sourceUrl || !isEditingCrop) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      renderCroppedDataUrl(sourceUrl, { ...draft, rotacion })
+        .then((res) => {
+          if (!cancelled) setEditLivePreviewUrl(res.dataUrl);
+        })
+        .catch(() => {
+          // ignore
+        });
+    }, 60);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sourceUrl, isEditingCrop, draft.x, draft.y, draft.w, draft.h, rotacion]);
 
   const getPointerPct = (clientX: number, clientY: number) => {
     const rect = stageRef.current?.getBoundingClientRect();
@@ -659,10 +695,10 @@ export function DocumentCropViewer({
               </button>
               <button
                 type="button"
-                onClick={() => setRotacion((r) => (r + 90) % 360)}
+                onClick={() => setRotacion((r) => normalizeRotationDeg(r + 90))}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#09090B] border border-white/10 hover:border-red-500/50 text-xs text-zinc-300 whitespace-nowrap shrink-0"
               >
-                <RotateCw className="w-3 h-3" /> Girar
+                <RotateCw className="w-3 h-3" /> +90°
               </button>
               <button
                 type="button"
@@ -674,6 +710,76 @@ export function DocumentCropViewer({
               >
                 <RotateCcw className="w-3 h-3" /> Todo
               </button>
+            </div>
+
+            {/* Ajuste fino de inclinación en grados para documentos escaneados torcidos */}
+            <div className="p-2.5 rounded-lg bg-[#09090B] border border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-zinc-300 font-medium">Enderezar inclinación</span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={-180}
+                    max={180}
+                    aria-label="Ángulo de rotación en grados"
+                    value={rotacion}
+                    onChange={(e) => setRotacion(normalizeRotationDeg(Number(e.target.value)))}
+                    className="w-16 bg-[#121216] border border-white/15 rounded px-1.5 py-0.5 text-right text-xs font-mono text-white focus:outline-none focus:border-red-500"
+                  />
+                  <span className="text-zinc-400 font-mono">°</span>
+                  {rotacion !== 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRotacion(0)}
+                      className="text-[11px] text-red-400 hover:text-red-300 ml-1"
+                    >
+                      0°
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={-45}
+                  max={45}
+                  step={0.5}
+                  value={Math.max(-45, Math.min(45, rotacion))}
+                  aria-label="Deslizador de inclinación"
+                  onChange={(e) => setRotacion(normalizeRotationDeg(Number(e.target.value)))}
+                  className="flex-1 accent-red-600 cursor-pointer"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                {[-5, -1, -0.5, 0.5, 1, 5].map((delta) => (
+                  <button
+                    key={delta}
+                    type="button"
+                    onClick={() => setRotacion((r) => normalizeRotationDeg(r + delta))}
+                    className="px-2 py-0.5 rounded bg-[#121216] border border-white/10 hover:border-red-500/50 text-[11px] font-mono text-zinc-300"
+                  >
+                    {delta > 0 ? `+${delta}°` : `${delta}°`}
+                  </button>
+                ))}
+              </div>
+
+              {editLivePreviewUrl && (
+                <div className="pt-1.5 border-t border-white/[0.06] flex items-center gap-3">
+                  <div className="w-24 h-16 rounded border border-white/10 bg-[#121216] flex items-center justify-center overflow-hidden shrink-0">
+                    <img
+                      src={editLivePreviewUrl}
+                      alt="Vista resultado"
+                      className="max-w-full max-h-full object-contain"
+                    />
+                  </div>
+                  <div className="text-[11px] text-zinc-400 leading-relaxed">
+                    Vista previa del resultado con recorte e inclinación ({rotacion}°).
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.06]">

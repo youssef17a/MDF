@@ -202,8 +202,14 @@ export function VehiculoDocumentsModal({
                       <h3 className="text-sm font-semibold text-white mt-0.5 line-clamp-1">
                         {doc.titulo}
                       </h3>
-                      <div className="text-xs text-zinc-500 font-mono mt-1">
-                        {doc.fecha_documento || 'Sin fecha'}
+                      <div className="text-xs text-zinc-500 font-mono mt-1 flex flex-wrap items-center gap-x-2">
+                        <span>{doc.fecha_documento || 'Sin fecha'}</span>
+                        {doc.fecha_caducidad && (
+                          <span className={doc.aviso_silenciado === 1 ? 'text-zinc-400' : 'text-amber-400'}>
+                            · Cad: {doc.fecha_caducidad}
+                            {doc.aviso_silenciado === 1 ? ' (Silenciado)' : ''}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -249,7 +255,7 @@ export function VehiculoDocumentsModal({
                               <button
                                 type="button"
                                 onClick={() => setEditingDoc(doc)}
-                                title="Editar documento"
+                                title="Editar parámetros del documento"
                                 className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
@@ -291,6 +297,7 @@ export function VehiculoDocumentsModal({
       {canEdit && editingDoc && (
         <DocumentoEditModal
           doc={editingDoc}
+          personas={personas}
           vehiculos={vehiculos}
           onClose={() => setEditingDoc(null)}
           onSaved={async () => {
@@ -307,6 +314,7 @@ export function VehiculoDocumentsModal({
           canEdit={canEdit}
           onClose={() => setLightboxDoc(null)}
           onSelectDoc={(next) => setLightboxDoc(next)}
+          onEditDoc={canEdit ? (doc) => setEditingDoc(doc) : undefined}
           onOpenPersona={onOpenPersona}
           onSaveCropAndSize={async (docId, payload) => {
             await apiFetch(`/api/documentos/${docId}/crop`, {

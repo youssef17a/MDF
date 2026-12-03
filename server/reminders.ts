@@ -85,6 +85,8 @@ export interface ExpirationItem {
   vehiculo_matricula: string | null;
   documento_id: number | null;
   recordatorio_id: number | null;
+  silenciado?: boolean;
+  motivo_silencio?: string;
 }
 
 export interface BirthdayItem {
@@ -99,7 +101,34 @@ export interface BirthdayItem {
 
 export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 7) {
   const items: ExpirationItem[] = [];
+  const silenced: ExpirationItem[] = [];
   const birthdays: BirthdayItem[] = [];
+
+  const silencedMap = new Map<string, string>();
+  try {
+    const silRows = db
+      .prepare('SELECT item_key, target_date, motivo FROM avisos_silenciados')
+      .all() as Array<{ item_key: string; target_date: string; motivo: string | null }>;
+    for (const s of silRows) {
+      silencedMap.set(`${s.item_key}::${String(s.target_date).slice(0, 10)}`, String(s.motivo || ''));
+    }
+  } catch {
+    // ignore if table not yet migrated
+  }
+
+  const pushItem = (item: ExpirationItem, docSilenced = false) => {
+    const mapKey = `${item.key}::${item.fecha_objetivo}`;
+    const hasMap = silencedMap.has(mapKey);
+    if (docSilenced || hasMap) {
+      silenced.push({
+        ...item,
+        silenciado: true,
+        motivo_silencio: silencedMap.get(mapKey) || 'Ya renovado / Enterado',
+      });
+    } else {
+      items.push({ ...item, silenciado: false });
+    }
+  };
 
   const personas = db
     .prepare(
@@ -139,7 +168,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
     for (const c of checks) {
       const days = computeDaysDiff(c.fecha);
       if (days !== null) {
-        items.push({
+        pushItem({
           key: `persona-${c.sub}:${pid}`,
           tipo: c.tipo,
           titulo: c.label,
@@ -201,7 +230,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
 
     const itvDays = computeDaysDiff(v.fecha_itv as string | null);
     if (itvDays !== null) {
-      items.push({
+      pushItem({
         key: `vehiculo-itv:${vid}`,
         tipo: 'ITV',
         titulo: `ITV — ${vehDesc}`,
@@ -220,7 +249,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
 
     const segDays = computeDaysDiff(v.fecha_seguro as string | null);
     if (segDays !== null) {
-      items.push({
+      pushItem({
         key: `vehiculo-seguro:${vid}`,
         tipo: 'Seguro Vehículo',
         titulo: `Seguro${v.seguro_compania ? ` (${v.seguro_compania})` : ''} — ${vehDesc}`,
@@ -242,7 +271,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
     .prepare(`
       SELECT d.id,
              COALESCE(d.persona_id, v.persona_id) AS resolved_persona_id,
-             d.vehiculo_id, d.titulo, d.tipo, d.fecha_caducidad,
+             d.vehiculo_id, d.titulo, d.tipo, d.fecha_caducidad, d.aviso_silenciado,
              COALESCE(p.nombre || ' ' || p.apellidos, vp.nombre || ' ' || vp.apellidos) AS persona_nombre,
              COALESCE(NULLIF(TRIM(p.email), ''), NULLIF(TRIM(vp.email), '')) AS persona_email,
              v.matricula AS vehiculo_matricula
@@ -259,21 +288,24 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
     const docDays = computeDaysDiff(d.fecha_caducidad as string | null);
     if (docDays !== null) {
       const owner = (d.persona_nombre as string) || (d.vehiculo_matricula as string) || '';
-      items.push({
-        key: `documento:${did}`,
-        tipo: `Documento (${d.tipo})`,
-        titulo: `${d.titulo}${owner ? ` — ${owner}` : ''}`,
-        fecha_objetivo: String(d.fecha_caducidad).slice(0, 10),
-        dias_restantes: docDays,
-        avisar_dias_antes: defaultAdvanceDays,
-        persona_id: d.resolved_persona_id !== null ? Number(d.resolved_persona_id) : null,
-        persona_nombre: (d.persona_nombre as string | null) || null,
-        persona_email: String(d.persona_email || '').trim() || null,
-        vehiculo_id: d.vehiculo_id !== null ? Number(d.vehiculo_id) : null,
-        vehiculo_matricula: (d.vehiculo_matricula as string | null) || null,
-        documento_id: did,
-        recordatorio_id: null,
-      });
+      pushItem(
+        {
+          key: `documento:${did}`,
+          tipo: `Documento (${d.tipo})`,
+          titulo: `${d.titulo}${owner ? ` — ${owner}` : ''}`,
+          fecha_objetivo: String(d.fecha_caducidad).slice(0, 10),
+          dias_restantes: docDays,
+          avisar_dias_antes: defaultAdvanceDays,
+          persona_id: d.resolved_persona_id !== null ? Number(d.resolved_persona_id) : null,
+          persona_nombre: (d.persona_nombre as string | null) || null,
+          persona_email: String(d.persona_email || '').trim() || null,
+          vehiculo_id: d.vehiculo_id !== null ? Number(d.vehiculo_id) : null,
+          vehiculo_matricula: (d.vehiculo_matricula as string | null) || null,
+          documento_id: did,
+          recordatorio_id: null,
+        },
+        Number(d.aviso_silenciado || 0) === 1
+      );
     }
   }
 
@@ -296,7 +328,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
     const rid = Number(r.id);
     const recDays = computeDaysDiff(r.fecha_vencimiento as string | null);
     if (recDays !== null) {
-      items.push({
+      pushItem({
         key: `recordatorio:${rid}`,
         tipo: `Recordatorio · ${r.categoria}`,
         titulo: String(r.titulo),
@@ -315,6 +347,7 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
   }
 
   items.sort((a, b) => a.dias_restantes - b.dias_restantes);
+  silenced.sort((a, b) => a.dias_restantes - b.dias_restantes);
   birthdays.sort((a, b) => a.dias_restantes - b.dias_restantes);
 
   let expired = 0;
@@ -328,12 +361,14 @@ export function collectFamilyExpirations(db: DatabaseSync, defaultAdvanceDays = 
 
   return {
     items,
+    silenced,
     birthdays,
     counts: {
       expired,
       urgent7,
       soon30,
       totalUrgent: expired + urgent7,
+      silenced: silenced.length,
     },
   };
 }
@@ -589,3 +624,179 @@ export async function dispatchDueReminders(db: DatabaseSync, dataDir: string, fo
     throw err;
   }
 }
+
+export async function sendPersonProfileEmail(
+  db: DatabaseSync,
+  dataDir: string,
+  personaId: number,
+  options: {
+    toEmails: string[];
+    includePersonal?: boolean;
+    includeExpirations?: boolean;
+    includeMedical?: boolean;
+    includeVehicles?: boolean;
+    customMessage?: string;
+  }
+) {
+  const persona = db.prepare('SELECT * FROM personas WHERE id = ?').get(personaId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!persona) {
+    throw new Error('Persona no encontrada.');
+  }
+
+  const cfg = getSmtpSettingsRow(db);
+  if (!cfg.host || !cfg.from_email) {
+    throw new Error(
+      'El correo SMTP aún no está configurado. Pide a un administrador que configure el servidor en Administración -> Correo SMTP.'
+    );
+  }
+
+  const recipients = options.toEmails.map((s) => s.trim()).filter(isValidEmailAddress);
+  if (recipients.length === 0) {
+    throw new Error('Debes indicar al menos un correo electrónico destinatario válido.');
+  }
+
+  const includePersonal = options.includePersonal !== false;
+  const includeExpirations = options.includeExpirations !== false;
+  const includeMedical = options.includeMedical !== false;
+  const includeVehicles = options.includeVehicles !== false;
+
+  const docs = db
+    .prepare(
+      'SELECT id, titulo, tipo, fecha_documento, fecha_caducidad, aviso_silenciado FROM documentos WHERE persona_id = ? ORDER BY es_principal_dni DESC, id DESC'
+    )
+    .all(personaId) as Array<Record<string, unknown>>;
+
+  const vehiculos = db
+    .prepare(
+      'SELECT matricula, marca, modelo, anio, bastidor, fecha_itv, fecha_seguro, seguro_compania, num_poliza, estado FROM vehiculos WHERE persona_id = ? ORDER BY id DESC'
+    )
+    .all(personaId) as Array<Record<string, unknown>>;
+
+  const fullName = `${persona.nombre || ''} ${persona.apellidos || ''}`.trim();
+  const textLines: string[] = [
+    `MDF — Archivo Familiar: Ficha de ${fullName}`,
+    '==============================================================',
+    '',
+  ];
+  const htmlSections: string[] = [];
+
+  if (options.customMessage?.trim()) {
+    textLines.push(options.customMessage.trim(), '');
+    htmlSections.push(
+      `<div style="margin-bottom:16px;padding:12px 14px;border-radius:8px;background:#18181b;border-left:3px solid #dc2626;color:#e4e4d7;font-size:13px;">${escapeHtml(
+        options.customMessage.trim()
+      )}</div>`
+    );
+  }
+
+  const fmtDateStatus = (dateStr: unknown): string => {
+    const raw = String(dateStr || '').trim();
+    if (!raw) return 'Sin fecha';
+    const diff = computeDaysDiff(raw);
+    if (diff === null) return raw;
+    if (diff < 0) return `${raw} (Caducado hace ${Math.abs(diff)}d)`;
+    if (diff === 0) return `${raw} (Caduca hoy)`;
+    if (diff <= 30) return `${raw} (en ${diff}d)`;
+    return raw;
+  };
+
+  const renderSection = (title: string, rows: Array<[string, string]>) => {
+    textLines.push(title.toUpperCase());
+    const trs = rows
+      .map(([k, v]) => {
+        textLines.push(`• ${k}: ${v}`);
+        return `<tr><td style="padding:8px 12px;border-bottom:1px solid #27272a;color:#a1a1aa;font-size:12px;width:40%;">${escapeHtml(
+          k
+        )}</td><td style="padding:8px 12px;border-bottom:1px solid #27272a;color:#f4f4f5;font-size:13px;">${escapeHtml(
+          v
+        )}</td></tr>`;
+      })
+      .join('');
+    textLines.push('');
+    htmlSections.push(
+      `<h2 style="margin:18px 0 8px;color:#f87171;font-size:14px;">${escapeHtml(
+        title
+      )}</h2><table style="width:100%;border-collapse:collapse;background:#09090B;border:1px solid #27272a;"><tbody>${trs}</tbody></table>`
+    );
+  };
+
+  if (includePersonal) {
+    const dom = [persona.direccion, persona.codigo_postal, persona.ciudad].filter(Boolean).join(', ') || '—';
+    renderSection('Datos personales y de contacto', [
+      ['Nombre completo', fullName],
+      ['Parentesco', String(persona.parentesco || '—')],
+      ['DNI / NIE', String(persona.dni || '—')],
+      ['Nº Soporte (IDES)', String(persona.num_soporte || '—')],
+      ['Fecha de nacimiento', String(persona.fecha_nacimiento || '—')],
+      ['Lugar de nacimiento', String(persona.lugar_nacimiento || '—')],
+      ['Nacionalidad', String(persona.nacionalidad || '—')],
+      ['Teléfono', String(persona.telefono || '—')],
+      ['Correo electrónico', String(persona.email || '—')],
+      ['Domicilio', dom],
+      ...(persona.notas ? [['Notas', String(persona.notas)] as [string, string]] : []),
+    ]);
+  }
+
+  if (includeExpirations) {
+    const expRows: Array<[string, string]> = [
+      ['Caducidad DNI', fmtDateStatus(persona.fecha_validez)],
+      [
+        `Pasaporte${persona.pasaporte_num ? ` (${persona.pasaporte_num})` : ''}`,
+        fmtDateStatus(persona.pasaporte_validez),
+      ],
+      ['Caducidad Carnet Conducir', fmtDateStatus(persona.carnet_validez)],
+    ];
+    for (const d of docs) {
+      const tag = `[${d.tipo}] ${d.titulo}`;
+      const val = d.fecha_caducidad
+        ? `${fmtDateStatus(d.fecha_caducidad)}${Number(d.aviso_silenciado || 0) === 1 ? ' [Silenciado]' : ''}`
+        : d.fecha_documento
+          ? `Emitido: ${d.fecha_documento}`
+          : 'Archivado sin caducidad';
+      expRows.push([tag, val]);
+    }
+    renderSection('Fechas de caducidad y documentos', expRows);
+  }
+
+  if (includeMedical) {
+    renderSection('Salud y emergencias', [
+      ['Nº Seguridad Social', String(persona.seguridad_social || '—')],
+      ['Número TSI', String(persona.seguro_medico || '—')],
+      ['Grupo sanguíneo', String(persona.grupo_sanguineo || '—')],
+      ['Alergias / Avisos', String(persona.alergias || 'Ninguna registrada')],
+    ]);
+  }
+
+  if (includeVehicles && vehiculos.length > 0) {
+    const vehRows: Array<[string, string]> = vehiculos.map((v) => [
+      `${v.matricula} (${v.marca} ${v.modelo})`,
+      `Estado: ${v.estado} · ITV: ${fmtDateStatus(v.fecha_itv)} · Seguro: ${
+        v.seguro_compania || 'Sin indicar'
+      }${v.num_poliza ? ` (Pól. ${v.num_poliza})` : ''} · Cad. seguro: ${fmtDateStatus(v.fecha_seguro)}`,
+    ]);
+    renderSection('Vehículos asignados', vehRows);
+  }
+
+  const smtpPayload = {
+    host: String(cfg.host),
+    port: Number(cfg.port || 587),
+    encryption: (String(cfg.encryption || 'tls') as 'tls' | 'ssl' | 'none') || 'tls',
+    username: String(cfg.username || ''),
+    password: decryptSmtpSecret(cfg.password_enc as string | null, dataDir),
+    from_email: String(cfg.from_email),
+    from_name: String(cfg.from_name || 'MDF — Archivo Familiar'),
+  };
+
+  const subject = `MDF — Ficha y fechas de ${fullName}`;
+  const htmlBody = `<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#09090B;font-family:Arial,sans-serif;color:#f4f4f5;"><div style="max-width:660px;margin:0 auto;background:#121216;border:1px solid #27272a;border-radius:12px;overflow:hidden;"><div style="background:#dc2626;padding:18px 24px;"><h1 style="margin:0;color:#ffffff;font-size:18px;">MDF — Ficha familiar de ${escapeHtml(
+    fullName
+  )}</h1></div><div style="padding:20px 24px;">${htmlSections.join(
+    ''
+  )}<p style="margin:20px 0 0;color:#71717a;font-size:12px;">Enviado desde MDF — Archivo Familiar.</p></div></div></body></html>`;
+
+  await sendSmtpEmail(smtpPayload, recipients, subject, textLines.join('\n'), htmlBody);
+  return { ok: true, sentTo: recipients };
+}
+

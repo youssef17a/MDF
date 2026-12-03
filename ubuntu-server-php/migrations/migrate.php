@@ -90,11 +90,15 @@ if (!$hasColumn('documentos', 'preview_size')) {
 if (!$hasColumn('documentos', 'fecha_caducidad')) {
     $pdo->exec('ALTER TABLE documentos ADD COLUMN fecha_caducidad DATE NULL AFTER fecha_documento');
 }
+if (!$hasColumn('documentos', 'aviso_silenciado')) {
+    $pdo->exec('ALTER TABLE documentos ADD COLUMN aviso_silenciado TINYINT(1) NOT NULL DEFAULT 0 AFTER fecha_caducidad');
+}
 
-// Asegurar ENUM completo de tipos de documento familiares
+// Permitir rotación en grados exactos (con decimales) y ampliar ENUM de tipos de documento
+$pdo->exec('ALTER TABLE documentos MODIFY COLUMN rotacion DECIMAL(6,2) NOT NULL DEFAULT 0.00');
 $pdo->exec("
     ALTER TABLE documentos
-    MODIFY COLUMN tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Tarjeta Sanitaria', 'Libro Familia', 'Declaración', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Factura / Garantía', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro'
+    MODIFY COLUMN tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Tarjeta Sanitaria', 'Libro Familia', 'Declaración', 'Hacienda', 'Generalitat', 'Ministerio del Interior', 'Aduanas', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Factura / Garantía', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro'
 ");
 
 // SMTP: aviso a la persona afectada y avisos de cumpleaños
