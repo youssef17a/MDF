@@ -5,9 +5,11 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Edit3,
   Expand,
   FileText,
+  HeartPulse,
   Mail,
   MapPin,
   Phone,
@@ -16,7 +18,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, downloadAuthenticatedFile } from '../lib/api';
 import { getExpirationStatus } from '../lib/utils';
 import type {
   Documento,
@@ -138,6 +140,14 @@ export function PersonaDetailView({
   };
 
   const dniExp = getExpirationStatus(persona.fecha_validez);
+  const passExp = getExpirationStatus(persona.pasaporte_validez);
+  const carnetExp = getExpirationStatus(persona.carnet_validez);
+  const hasMedical = Boolean(
+    persona.seguridad_social ||
+      persona.seguro_medico ||
+      persona.grupo_sanguineo ||
+      persona.alergias
+  );
 
   return (
     <div className="space-y-6">
@@ -174,7 +184,9 @@ export function PersonaDetailView({
           <div className="bg-[#121216] border border-white/[0.08] rounded-xl p-6">
             <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-white/[0.06]">
               <div>
-                <p className="text-xs font-medium text-red-400">Ficha de identidad y expediente</p>
+                <p className="text-xs font-medium text-red-400">
+                  Ficha familiar{persona.parentesco ? ` · ${persona.parentesco}` : ''}
+                </p>
                 <h1 className="text-2xl sm:text-3xl font-semibold text-white mt-1 tracking-tight">
                   {persona.nombre} {persona.apellidos}
                 </h1>
@@ -210,6 +222,24 @@ export function PersonaDetailView({
                       </button>
                     </>
                   )}
+                  {persona.pasaporte_num && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => copyText('pasaporte', persona.pasaporte_num)}
+                        title="Copiar número de pasaporte"
+                        className="inline-flex items-center gap-1 hover:text-red-400 transition-colors"
+                      >
+                        <span>Pasap. {persona.pasaporte_num}</span>
+                        {copiedKey === 'pasaporte' ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-zinc-500" />
+                        )}
+                      </button>
+                    </>
+                  )}
                   {persona.nacionalidad && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -225,21 +255,26 @@ export function PersonaDetailView({
                 </div>
               </div>
 
-              <div className="text-right">
-                <div className="text-xs text-zinc-400">Validez DNI</div>
-                <div className="text-sm font-semibold font-mono tabular-nums text-zinc-100 mt-0.5">
-                  {persona.fecha_validez || 'Sin fecha'}
+              <div className="text-right space-y-1">
+                <div>
+                  <div className="text-xs text-zinc-400">Validez DNI</div>
+                  <div className="text-sm font-semibold font-mono tabular-nums text-zinc-100">
+                    {persona.fecha_validez || 'Sin fecha'}
+                  </div>
+                  {(dniExp.status === 'expired' || dniExp.status === 'soon') && (
+                    <div
+                      className={`text-xs font-medium ${
+                        dniExp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
+                      }`}
+                    >
+                      {dniExp.label}
+                    </div>
+                  )}
                 </div>
-                {dniExp.status === 'expired' && (
-                  <div className="text-xs text-red-400 font-medium mt-0.5">{dniExp.label}</div>
-                )}
-                {dniExp.status === 'soon' && (
-                  <div className="text-xs text-amber-400 font-medium mt-0.5">{dniExp.label}</div>
-                )}
               </div>
             </div>
 
-            {/* Datos de filiación y contacto */}
+            {/* Datos de filiación, pasaporte y carnet */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-5 pb-5 border-b border-white/[0.06] text-sm">
               <div>
                 <div className="text-xs text-zinc-500">Fecha de nacimiento</div>
@@ -257,7 +292,71 @@ export function PersonaDetailView({
                   {persona.num_soporte || '—'}
                 </div>
               </div>
+              <div>
+                <div className="text-xs text-zinc-500">Pasaporte / Validez</div>
+                <div className="font-mono tabular-nums text-zinc-200 mt-0.5">
+                  {persona.pasaporte_num || '—'}
+                  {persona.pasaporte_validez ? ` · ${persona.pasaporte_validez}` : ''}
+                </div>
+                {(passExp.status === 'expired' || passExp.status === 'soon') && (
+                  <div
+                    className={`text-xs font-medium mt-0.5 ${
+                      passExp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {passExp.label}
+                  </div>
+                )}
+              </div>
+              <div>
+                <div className="text-xs text-zinc-500">Carnet de conducir</div>
+                <div className="font-mono tabular-nums text-zinc-200 mt-0.5">
+                  {persona.carnet_validez || '—'}
+                </div>
+                {(carnetExp.status === 'expired' || carnetExp.status === 'soon') && (
+                  <div
+                    className={`text-xs font-medium mt-0.5 ${
+                      carnetExp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {carnetExp.label}
+                  </div>
+                )}
+              </div>
+              <div>
+                <div className="text-xs text-zinc-500">Parentesco</div>
+                <div className="text-zinc-200 mt-0.5">{persona.parentesco || '—'}</div>
+              </div>
             </div>
+
+            {hasMedical && (
+              <div className="py-4 border-b border-white/[0.06] space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-red-400">
+                  <HeartPulse className="w-3.5 h-3.5" /> Salud y Emergencias
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <span className="text-zinc-500 block">Seguridad Social / TSI</span>
+                    <span className="font-mono text-zinc-200">{persona.seguridad_social || '—'}</span>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500 block">Seguro médico</span>
+                    <span className="text-zinc-200">{persona.seguro_medico || '—'}</span>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500 block">Grupo sanguíneo</span>
+                    <span className="font-mono font-semibold text-red-300">
+                      {persona.grupo_sanguineo || '—'}
+                    </span>
+                  </div>
+                </div>
+                {persona.alergias && (
+                  <div className="text-xs text-amber-300 bg-amber-950/25 border border-amber-500/20 rounded-lg px-3 py-2">
+                    <span className="font-semibold">Alergias / Avisos:</span> {persona.alergias}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-5 text-sm">
               <div className="flex items-start gap-2.5 text-zinc-300">
@@ -410,6 +509,14 @@ export function PersonaDetailView({
                               <span className="font-mono tabular-nums">{doc.fecha_documento}</span>
                             </>
                           )}
+                          {doc.fecha_caducidad && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums text-amber-300">
+                                Caduca: {doc.fecha_caducidad}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -424,6 +531,18 @@ export function PersonaDetailView({
                         >
                           <Expand className="w-3.5 h-3.5 text-red-400" />
                           Ver
+                        </button>
+                        <button
+                          onClick={() =>
+                            downloadAuthenticatedFile(
+                              doc.archivo_url,
+                              doc.nombre_archivo || doc.titulo
+                            )
+                          }
+                          title="Descargar archivo original"
+                          className="p-2 rounded-lg border border-white/10 text-zinc-300 hover:text-white hover:bg-white/5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
                         </button>
                         {canEdit && (
                           <>
@@ -509,10 +628,19 @@ export function PersonaDetailView({
                               </span>
                             </>
                           )}
+                          {v.fecha_seguro && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Seg. {v.fecha_seguro}</span>
+                            </>
+                          )}
                           {v.seguro_compania && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="font-sans">{v.seguro_compania}</span>
+                              <span className="font-sans">
+                                {v.seguro_compania}
+                                {v.num_poliza ? ` (${v.num_poliza})` : ''}
+                              </span>
                             </>
                           )}
                         </div>
@@ -606,34 +734,49 @@ export function PersonaDetailView({
 
                     <div className="flex items-center gap-2 shrink-0">
                       {m.archivo_url && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLightboxDoc({
-                              id: -m.id,
-                              persona_id: persona.id,
-                              titulo: `Multa ${m.numero_expediente} — ${m.concepto}`,
-                              tipo: 'Multa PDF',
-                              es_principal_dni: 0,
-                              archivo_url: m.archivo_url!,
-                              nombre_archivo: m.nombre_archivo,
-                              mime_type: m.mime_type,
-                              crop_x: 0,
-                              crop_y: 0,
-                              crop_w: 100,
-                              crop_h: 100,
-                              rotacion: 0,
-                              preview_size: 'lg',
-                              fecha_documento: m.fecha_infraccion,
-                              notas: m.notas,
-                              persona_nombre: `${persona.nombre} ${persona.apellidos}`,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-zinc-200 hover:bg-white/5"
-                        >
-                          <Expand className="w-3.5 h-3.5 text-red-400" />
-                          Ver multa
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightboxDoc({
+                                id: -m.id,
+                                persona_id: persona.id,
+                                titulo: `Multa ${m.numero_expediente} — ${m.concepto}`,
+                                tipo: 'Multa PDF',
+                                es_principal_dni: 0,
+                                archivo_url: m.archivo_url!,
+                                nombre_archivo: m.nombre_archivo,
+                                mime_type: m.mime_type,
+                                crop_x: 0,
+                                crop_y: 0,
+                                crop_w: 100,
+                                crop_h: 100,
+                                rotacion: 0,
+                                preview_size: 'lg',
+                                fecha_documento: m.fecha_infraccion,
+                                notas: m.notas,
+                                persona_nombre: `${persona.nombre} ${persona.apellidos}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/10 text-xs text-zinc-200 hover:bg-white/5"
+                          >
+                            <Expand className="w-3.5 h-3.5 text-red-400" />
+                            Ver multa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadAuthenticatedFile(
+                                m.archivo_url!,
+                                m.nombre_archivo || `multa_${m.numero_expediente}`
+                              )
+                            }
+                            title="Descargar archivo de la multa"
+                            className="p-1.5 rounded-lg border border-white/10 text-zinc-300 hover:text-white hover:bg-white/5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        </>
                       )}
                       {canEdit && (
                         <>

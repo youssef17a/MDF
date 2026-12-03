@@ -171,6 +171,15 @@ echo "[7/9] Aplicando esquema y migraciones idempotentes de MariaDB..."
 mysql -u root "${DB_NAME}" < "${APP_DIR}/schema.sql"
 php "${APP_DIR}/migrations/migrate.php"
 
+echo "[7b/9] Configurando tarea automática diaria de recordatorios SMTP..."
+cat > /etc/cron.d/mdf-reminders <<'CRON_EOF'
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+30 8 * * * www-data php /var/www/mdf/cli/send_reminders.php >/dev/null 2>&1
+CRON_EOF
+chmod 644 /etc/cron.d/mdf-reminders
+chown root:root /etc/cron.d/mdf-reminders
+
 echo "[8/9] Configurando VirtualHost de Apache2 para ${SERVER_IP}..."
 cp -f "${APP_DIR}/apache/mdf.conf" "${APACHE_CONF}"
 chmod 644 "${APACHE_CONF}"

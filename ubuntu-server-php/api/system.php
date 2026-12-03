@@ -13,7 +13,10 @@ $kitFiles = [
     'schema.sql',
     'config/config.example.php',
     'config/db.php',
+    'config/smtp.php',
+    'config/reminders.php',
     'migrations/migrate.php',
+    'cli/send_reminders.php',
     'apache/mdf.conf',
     'public/.htaccess',
     'public/api.php',
@@ -25,6 +28,9 @@ $kitFiles = [
     'api/documentos.php',
     'api/vehiculos.php',
     'api/multas.php',
+    'api/recordatorios.php',
+    'api/vencimientos.php',
+    'api/smtp.php',
     'api/files.php',
 ];
 

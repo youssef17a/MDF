@@ -120,8 +120,8 @@ try {
         $estado = in_array($data['estado'] ?? '', ESTADOS_VEHICULO, true) ? (string) $data['estado'] : 'Activo';
 
         $stmt = $pdo->prepare('
-            INSERT INTO vehiculos (persona_id, matricula, marca, modelo, anio, color, bastidor, fecha_itv, seguro_compania, estado, notas)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO vehiculos (persona_id, matricula, marca, modelo, anio, color, bastidor, fecha_itv, fecha_seguro, seguro_compania, num_poliza, estado, notas)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $stmt->execute([
             $personaId,
@@ -132,7 +132,9 @@ try {
             trim((string) ($data['color'] ?? '')),
             strtoupper(trim((string) ($data['bastidor'] ?? ''))),
             !empty($data['fecha_itv']) ? (string) $data['fecha_itv'] : null,
+            !empty($data['fecha_seguro']) ? (string) $data['fecha_seguro'] : null,
             trim((string) ($data['seguro_compania'] ?? '')),
+            strtoupper(trim((string) ($data['num_poliza'] ?? ''))),
             $estado,
             trim((string) ($data['notas'] ?? '')),
         ]);
@@ -162,7 +164,7 @@ try {
 
         $stmt = $pdo->prepare('
             UPDATE vehiculos
-            SET persona_id = ?, matricula = ?, marca = ?, modelo = ?, anio = ?, color = ?, bastidor = ?, fecha_itv = ?, seguro_compania = ?, estado = ?, notas = ?
+            SET persona_id = ?, matricula = ?, marca = ?, modelo = ?, anio = ?, color = ?, bastidor = ?, fecha_itv = ?, fecha_seguro = ?, seguro_compania = ?, num_poliza = ?, estado = ?, notas = ?
             WHERE id = ?
         ');
         $stmt->execute([
@@ -174,7 +176,9 @@ try {
             trim((string) ($data['color'] ?? '')),
             strtoupper(trim((string) ($data['bastidor'] ?? ''))),
             !empty($data['fecha_itv']) ? (string) $data['fecha_itv'] : null,
+            !empty($data['fecha_seguro']) ? (string) $data['fecha_seguro'] : null,
             trim((string) ($data['seguro_compania'] ?? '')),
+            strtoupper(trim((string) ($data['num_poliza'] ?? ''))),
             $estado,
             trim((string) ($data['notas'] ?? '')),
             $targetId,

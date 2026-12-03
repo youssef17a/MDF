@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-require_once dirname(__DIR__) . '/config/db.php';
+require_once dirname(__DIR__) . '/config/reminders.php';
 
 $pdo = get_db();
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -15,6 +15,7 @@ require_auth($pdo, ['consulta', 'editor', 'admin']);
 $personasCount = (int) $pdo->query('SELECT COUNT(*) FROM personas')->fetchColumn();
 $docsCount = (int) $pdo->query('SELECT COUNT(*) FROM documentos')->fetchColumn();
 $vehiculosCount = (int) $pdo->query('SELECT COUNT(*) FROM vehiculos')->fetchColumn();
+$recordatoriosPendientes = (int) $pdo->query('SELECT COUNT(*) FROM recordatorios WHERE completado = 0')->fetchColumn();
 
 $multasRow = $pdo->query("
     SELECT
@@ -37,13 +38,18 @@ $recientesRows = $pdo->query("
 
 $recientes = array_map('format_multa_row', $recientesRows);
 
+$smtpCfg = get_smtp_settings_raw($pdo);
+$exp = collect_family_expirations($pdo, max(1, (int) ($smtpCfg['days_before'] ?? 7)));
+
 json_response([
-    'personas'        => $personasCount,
-    'documentos'      => $docsCount,
-    'vehiculos'       => $vehiculosCount,
-    'multas'          => [
+    'personas'                => $personasCount,
+    'documentos'              => $docsCount,
+    'vehiculos'               => $vehiculosCount,
+    'recordatoriosPendientes' => $recordatoriosPendientes,
+    'vencimientosUrgentes'    => $exp['counts']['totalUrgent'] ?? 0,
+    'multas'                  => [
         'total'      => (int) $multasRow['total'],
         'pendientes' => (int) $multasRow['pendientes'],
     ],
-    'recientesMultas' => $recientes,
+    'recientesMultas'         => $recientes,
 ]);

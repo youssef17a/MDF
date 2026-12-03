@@ -25,9 +25,11 @@ export function getPreviewWidthPx(sizeKey?: string | null): number | null {
 export function getExpirationStatus(dateStr?: string | null): {
   status: 'none' | 'expired' | 'soon' | 'ok';
   label: string;
+  urgent?: boolean;
+  days?: number;
 } {
   if (!dateStr) return { status: 'none', label: '' };
-  const target = new Date(`${dateStr}T00:00:00`);
+  const target = new Date(`${dateStr.slice(0, 10)}T00:00:00`);
   if (Number.isNaN(target.getTime())) return { status: 'none', label: '' };
 
   const today = new Date();
@@ -35,12 +37,17 @@ export function getExpirationStatus(dateStr?: string | null): {
   const diffDays = Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
   if (diffDays < 0) {
-    return { status: 'expired', label: `Caducado (${Math.abs(diffDays)}d)` };
+    return { status: 'expired', label: `Caducado (${Math.abs(diffDays)}d)`, urgent: true, days: diffDays };
   }
   if (diffDays <= 60) {
-    return { status: 'soon', label: diffDays === 0 ? 'Caduca hoy' : `Caduca en ${diffDays}d` };
+    return {
+      status: 'soon',
+      label: diffDays === 0 ? 'Caduca hoy' : `Caduca en ${diffDays}d`,
+      urgent: diffDays <= 7,
+      days: diffDays,
+    };
   }
-  return { status: 'ok', label: 'Vigente' };
+  return { status: 'ok', label: 'Vigente', urgent: false, days: diffDays };
 }
 
 export function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number | null | undefined>>) {

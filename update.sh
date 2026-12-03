@@ -69,6 +69,14 @@ chmod 640 "${CONFIG_FILE}"
 echo "[4/5] Ejecutando migraciones idempotentes en MariaDB..."
 php "${APP_DIR}/migrations/migrate.php"
 
+cat > /etc/cron.d/mdf-reminders <<'CRON_EOF'
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+30 8 * * * www-data php /var/www/mdf/cli/send_reminders.php >/dev/null 2>&1
+CRON_EOF
+chmod 644 /etc/cron.d/mdf-reminders
+chown root:root /etc/cron.d/mdf-reminders
+
 echo "[5/5] Validando y recargando Apache2..."
 apache2ctl configtest
 systemctl reload apache2

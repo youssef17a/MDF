@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Car, Edit3, Expand, FileText, Trash2, Upload, X } from 'lucide-react';
-import { apiFetch, apiJson } from '../lib/api';
+import { Car, Download, Edit3, Expand, FileText, Trash2, Upload, X } from 'lucide-react';
+import { apiFetch, apiJson, downloadAuthenticatedFile } from '../lib/api';
 import type { Documento, Persona, Vehiculo } from '../types';
 import { DocCardPreview } from './DocCardPreview';
 import { DocumentLightboxModal } from './DocumentLightboxModal';
@@ -207,50 +207,66 @@ export function VehiculoDocumentsModal({
                       </div>
                     </div>
 
-                    {canEdit && (
-                      <div
-                        className="flex items-center justify-end gap-1 pt-2 border-t border-white/[0.06]"
-                        onClick={(e) => e.stopPropagation()}
+                    <div
+                      className="flex items-center justify-between gap-1 pt-2 border-t border-white/[0.06]"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadAuthenticatedFile(
+                            doc.archivo_url,
+                            doc.nombre_archivo || doc.titulo
+                          )
+                        }
+                        title="Descargar archivo original"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-white/5"
                       >
-                        {confirmDeleteId === doc.id ? (
-                          <div className="flex items-center gap-1.5 text-xs">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="px-2 py-1 rounded border border-white/10 text-zinc-300 hover:bg-white/5"
-                            >
-                              Cancelar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(doc.id)}
-                              className="px-2 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-medium"
-                            >
-                              Confirmar
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setEditingDoc(doc)}
-                              title="Editar documento"
-                              className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(doc.id)}
-                              title="Eliminar documento"
-                              className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-red-950/30"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    )}
+                        <Download className="w-3.5 h-3.5 text-red-400" /> Descargar
+                      </button>
+
+                      {canEdit && (
+                        <div className="flex items-center gap-1">
+                          {confirmDeleteId === doc.id ? (
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1 rounded border border-white/10 text-zinc-300 hover:bg-white/5"
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(doc.id)}
+                                className="px-2 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-medium"
+                              >
+                                Confirmar
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setEditingDoc(doc)}
+                                title="Editar documento"
+                                className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(doc.id)}
+                                title="Eliminar documento"
+                                className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-red-950/30"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}

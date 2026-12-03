@@ -6,6 +6,14 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
+import {
+  collectFamilyExpirations,
+  decryptSmtpSecret,
+  dispatchDueReminders,
+  encryptSmtpSecret,
+  getSmtpSettingsRow,
+} from './server/reminders.ts';
+import { sendSmtpEmail } from './server/smtpMailer.ts';
 
 dotenv.config();
 
@@ -38,10 +46,18 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     nombre TEXT NOT NULL,
     apellidos TEXT NOT NULL,
+    parentesco TEXT DEFAULT '',
     dni TEXT NOT NULL UNIQUE,
     num_soporte TEXT,
     fecha_nacimiento TEXT,
     fecha_validez TEXT,
+    pasaporte_num TEXT DEFAULT '',
+    pasaporte_validez TEXT,
+    carnet_validez TEXT,
+    seguridad_social TEXT DEFAULT '',
+    seguro_medico TEXT DEFAULT '',
+    grupo_sanguineo TEXT DEFAULT '',
+    alergias TEXT DEFAULT '',
     lugar_nacimiento TEXT,
     nacionalidad TEXT,
     sexo TEXT,
@@ -53,6 +69,25 @@ db.exec(`
     notas TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS vehiculos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    persona_id INTEGER,
+    matricula TEXT NOT NULL UNIQUE,
+    marca TEXT NOT NULL,
+    modelo TEXT NOT NULL,
+    anio INTEGER,
+    color TEXT,
+    bastidor TEXT,
+    fecha_itv TEXT,
+    fecha_seguro TEXT,
+    seguro_compania TEXT,
+    num_poliza TEXT DEFAULT '',
+    estado TEXT NOT NULL DEFAULT 'Activo',
+    notas TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE SET NULL
   );
 
   CREATE TABLE IF NOT EXISTS documentos (
@@ -73,27 +108,11 @@ db.exec(`
     pagina_pdf INTEGER NOT NULL DEFAULT 1,
     preview_size TEXT NOT NULL DEFAULT 'md',
     fecha_documento TEXT,
+    fecha_caducidad TEXT,
     notas TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
     FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS vehiculos (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    persona_id INTEGER,
-    matricula TEXT NOT NULL UNIQUE,
-    marca TEXT NOT NULL,
-    modelo TEXT NOT NULL,
-    anio INTEGER,
-    color TEXT,
-    bastidor TEXT,
-    fecha_itv TEXT,
-    seguro_compania TEXT,
-    estado TEXT NOT NULL DEFAULT 'Activo',
-    notas TEXT,
-    created_at TEXT DEFAULT (datetime('now')),
-    FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE SET NULL
   );
 
   CREATE TABLE IF NOT EXISTS multas (
@@ -117,6 +136,52 @@ db.exec(`
     FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
   );
 
+  CREATE TABLE IF NOT EXISTS recordatorios (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    titulo TEXT NOT NULL,
+    categoria TEXT NOT NULL DEFAULT 'Hogar',
+    persona_id INTEGER,
+    vehiculo_id INTEGER,
+    fecha_vencimiento TEXT NOT NULL,
+    avisar_dias_antes INTEGER NOT NULL DEFAULT 7,
+    recurrente TEXT NOT NULL DEFAULT 'ninguno',
+    completado INTEGER NOT NULL DEFAULT 0,
+    notas TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE SET NULL,
+    FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_recordatorios_fecha ON recordatorios(completado, fecha_vencimiento);
+
+  CREATE TABLE IF NOT EXISTS smtp_config (
+    id INTEGER PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    host TEXT DEFAULT '',
+    port INTEGER NOT NULL DEFAULT 587,
+    encryption TEXT NOT NULL DEFAULT 'tls',
+    username TEXT DEFAULT '',
+    password_enc TEXT,
+    from_email TEXT DEFAULT '',
+    from_name TEXT NOT NULL DEFAULT 'MDF — Archivo Familiar',
+    recipients TEXT DEFAULT '',
+    days_before INTEGER NOT NULL DEFAULT 7,
+    send_on_expiry_day INTEGER NOT NULL DEFAULT 1,
+    last_run_at TEXT,
+    last_status TEXT,
+    last_message TEXT,
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS notificaciones_enviadas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_key TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    milestone TEXT NOT NULL DEFAULT 'advance',
+    sent_at TEXT DEFAULT (datetime('now')),
+    UNIQUE (item_key, target_date, milestone)
+  );
+
   CREATE TABLE IF NOT EXISTS login_intentos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ip_address TEXT NOT NULL,
@@ -134,18 +199,33 @@ function ensureColumn(table: string, column: string, definition: string) {
 }
 
 // Migraciones seguras para bases existentes
+ensureColumn('personas', 'parentesco', "TEXT DEFAULT ''");
 ensureColumn('personas', 'num_soporte', 'TEXT');
 ensureColumn('personas', 'fecha_validez', 'TEXT');
+ensureColumn('personas', 'pasaporte_num', "TEXT DEFAULT ''");
+ensureColumn('personas', 'pasaporte_validez', 'TEXT');
+ensureColumn('personas', 'carnet_validez', 'TEXT');
+ensureColumn('personas', 'seguridad_social', "TEXT DEFAULT ''");
+ensureColumn('personas', 'seguro_medico', "TEXT DEFAULT ''");
+ensureColumn('personas', 'grupo_sanguineo', "TEXT DEFAULT ''");
+ensureColumn('personas', 'alergias', "TEXT DEFAULT ''");
 ensureColumn('personas', 'lugar_nacimiento', 'TEXT');
 ensureColumn('personas', 'nacionalidad', 'TEXT');
 ensureColumn('personas', 'sexo', 'TEXT');
 ensureColumn('personas', 'codigo_postal', 'TEXT');
+ensureColumn('vehiculos', 'fecha_seguro', 'TEXT');
+ensureColumn('vehiculos', 'num_poliza', "TEXT DEFAULT ''");
 ensureColumn('multas', 'archivo_url', 'TEXT');
 ensureColumn('multas', 'nombre_archivo', 'TEXT');
 ensureColumn('multas', 'mime_type', 'TEXT');
 ensureColumn('documentos', 'pagina_pdf', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('documentos', 'preview_size', "TEXT NOT NULL DEFAULT 'md'");
 ensureColumn('documentos', 'vehiculo_id', 'INTEGER REFERENCES vehiculos(id) ON DELETE SET NULL');
+ensureColumn('documentos', 'fecha_caducidad', 'TEXT');
+
+db.prepare(
+  "INSERT OR IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day) VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1)"
+).run();
 
 // Permitir persona_id NULL en bases SQLite existentes para documentos exclusivos de vehículo
 (() => {
@@ -173,13 +253,14 @@ ensureColumn('documentos', 'vehiculo_id', 'INTEGER REFERENCES vehiculos(id) ON D
         pagina_pdf INTEGER NOT NULL DEFAULT 1,
         preview_size TEXT NOT NULL DEFAULT 'md',
         fecha_documento TEXT,
+        fecha_caducidad TEXT,
         notas TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
         FOREIGN KEY (vehiculo_id) REFERENCES vehiculos(id) ON DELETE SET NULL
       );
-      INSERT INTO documentos_new (id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas, created_at)
-      SELECT id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas, created_at FROM documentos;
+      INSERT INTO documentos_new (id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, notas, created_at)
+      SELECT id, persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, notas, created_at FROM documentos;
       DROP TABLE documentos;
       ALTER TABLE documentos_new RENAME TO documentos;
       COMMIT;
@@ -535,7 +616,7 @@ function requireAuth(allowedRoles: UserRole[] = ['consulta', 'editor', 'admin'])
     }
 
     if (!allowedRoles.includes(row.rol)) {
-      res.status(400).json({ error: 'Tu usuario solo tiene permisos de consulta o acceso restringido.' });
+      res.status(403).json({ error: 'Tu usuario solo tiene permisos de consulta o acceso restringido.' });
       return;
     }
 
@@ -561,15 +642,19 @@ const ALLOWED_TIPOS = new Set([
   'DNI',
   'Pasaporte',
   'Carnet Conducir',
+  'Tarjeta Sanitaria',
+  'Libro Familia',
   'Declaración',
   'Permiso Circulación',
   'ITV / Ficha Técnica',
   'Seguro',
+  'Factura / Garantía',
   'Contrato',
   'Multa PDF',
   'Otro',
 ]);
 
+const ALLOWED_RECURRENCE = new Set(['ninguno', 'mensual', 'anual']);
 const ALLOWED_ESTADOS_MULTA = new Set(['Pendiente', 'Gestionada', 'Pagada', 'Recurrida']);
 const ALLOWED_ESTADOS_VEHICULO = new Set(['Activo', 'Baja temporal', 'Vendido']);
 
@@ -1003,6 +1088,9 @@ async function startServer() {
     const personasCount = (db.prepare('SELECT COUNT(*) AS c FROM personas').get() as { c: number }).c;
     const docsCount = (db.prepare('SELECT COUNT(*) AS c FROM documentos').get() as { c: number }).c;
     const vehiculosCount = (db.prepare('SELECT COUNT(*) AS c FROM vehiculos').get() as { c: number }).c;
+    const recordatoriosPendientes = (
+      db.prepare('SELECT COUNT(*) AS c FROM recordatorios WHERE completado = 0').get() as { c: number }
+    ).c;
     const multasStats = db
       .prepare(`
         SELECT
@@ -1025,13 +1113,284 @@ async function startServer() {
         .all() as Array<Record<string, unknown>>
     ).map(toPublicMulta);
 
+    const smtpCfg = getSmtpSettingsRow(db);
+    const exp = collectFamilyExpirations(db, Math.max(1, Number(smtpCfg.days_before ?? 7)));
+
     res.json({
       personas: personasCount,
       documentos: docsCount,
       vehiculos: vehiculosCount,
+      recordatoriosPendientes,
+      vencimientosUrgentes: exp.counts.totalUrgent,
       multas: multasStats,
       recientesMultas,
     });
+  });
+
+  // =========================================================================
+  // VENCIMIENTOS UNIFICADOS & RECORDATORIOS FAMILIARES
+  // =========================================================================
+  app.get('/api/vencimientos', requireAuth(), (_req: Request, res: Response) => {
+    const cfg = getSmtpSettingsRow(db);
+    const daysBefore = Math.max(1, min90(Number(cfg.days_before ?? 7)));
+    res.json(collectFamilyExpirations(db, daysBefore));
+  });
+
+  function min90(n: number): number {
+    return Math.min(90, Number.isFinite(n) ? n : 7);
+  }
+
+  app.get('/api/recordatorios', requireAuth(), (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    let sql = `
+      SELECT r.*, p.nombre || ' ' || p.apellidos AS persona_nombre, v.matricula AS vehiculo_matricula
+      FROM recordatorios r
+      LEFT JOIN personas p ON p.id = r.persona_id
+      LEFT JOIN vehiculos v ON v.id = r.vehiculo_id
+      WHERE 1=1
+    `;
+    const params: string[] = [];
+    if (q) {
+      const like = `%${q}%`;
+      sql +=
+        ' AND (r.titulo LIKE ? OR r.categoria LIKE ? OR r.notas LIKE ? OR p.nombre LIKE ? OR p.apellidos LIKE ? OR v.matricula LIKE ?)';
+      params.push(like, like, like, like, like, like);
+    }
+    sql += ' ORDER BY r.completado ASC, r.fecha_vencimiento ASC, r.id DESC';
+    res.json(db.prepare(sql).all(...params));
+  });
+
+  app.post('/api/recordatorios', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const body = req.body || {};
+    const titulo = String(body.titulo || '').trim();
+    const fecha = String(body.fecha_vencimiento || '').trim();
+    if (!titulo || !fecha) {
+      res.status(422).json({ error: 'Título y fecha de vencimiento son obligatorios.' });
+      return;
+    }
+    const categoria = String(body.categoria || 'Hogar').trim() || 'Hogar';
+    const personaId = body.persona_id ? Number(body.persona_id) : null;
+    const vehiculoId = body.vehiculo_id ? Number(body.vehiculo_id) : null;
+    const diasAntes = Math.max(1, Math.min(90, Number(body.avisar_dias_antes ?? 7) || 7));
+    const recurrente = ALLOWED_RECURRENCE.has(String(body.recurrente || '')) ? String(body.recurrente) : 'ninguno';
+    const notas = String(body.notas || '').trim();
+
+    const result = db
+      .prepare(
+        'INSERT INTO recordatorios (titulo, categoria, persona_id, vehiculo_id, fecha_vencimiento, avisar_dias_antes, recurrente, completado, notas) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)'
+      )
+      .run(titulo, categoria, personaId, vehiculoId, fecha, diasAntes, recurrente, notas);
+
+    const created = db
+      .prepare(
+        "SELECT r.*, p.nombre || ' ' || p.apellidos AS persona_nombre, v.matricula AS vehiculo_matricula FROM recordatorios r LEFT JOIN personas p ON p.id = r.persona_id LEFT JOIN vehiculos v ON v.id = r.vehiculo_id WHERE r.id = ?"
+      )
+      .get(result.lastInsertRowid);
+    res.status(201).json(created);
+  });
+
+  app.patch('/api/recordatorios/:id/toggle', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const existing = db.prepare('SELECT * FROM recordatorios WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Recordatorio no encontrado.' });
+      return;
+    }
+    const body = req.body || {};
+    if (body.advance_cycle && (existing.recurrente === 'mensual' || existing.recurrente === 'anual')) {
+      const baseStr = String(existing.fecha_vencimiento || '').slice(0, 10);
+      const dt = new Date(`${baseStr}T00:00:00Z`);
+      const validDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
+      if (existing.recurrente === 'mensual') {
+        validDt.setUTCMonth(validDt.getUTCMonth() + 1);
+      } else {
+        validDt.setUTCFullYear(validDt.getUTCFullYear() + 1);
+      }
+      const nextDate = validDt.toISOString().slice(0, 10);
+      db.prepare("UPDATE recordatorios SET fecha_vencimiento = ?, completado = 0, updated_at = datetime('now') WHERE id = ?").run(
+        nextDate,
+        id
+      );
+    } else {
+      const nextComp =
+        body.completado !== undefined ? (body.completado ? 1 : 0) : Number(existing.completado) === 1 ? 0 : 1;
+      db.prepare("UPDATE recordatorios SET completado = ?, updated_at = datetime('now') WHERE id = ?").run(nextComp, id);
+    }
+
+    const updated = db
+      .prepare(
+        "SELECT r.*, p.nombre || ' ' || p.apellidos AS persona_nombre, v.matricula AS vehiculo_matricula FROM recordatorios r LEFT JOIN personas p ON p.id = r.persona_id LEFT JOIN vehiculos v ON v.id = r.vehiculo_id WHERE r.id = ?"
+      )
+      .get(id);
+    res.json(updated);
+  });
+
+  app.put('/api/recordatorios/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    const body = req.body || {};
+    const titulo = String(body.titulo || '').trim();
+    const fecha = String(body.fecha_vencimiento || '').trim();
+    if (!titulo || !fecha) {
+      res.status(422).json({ error: 'Título y fecha de vencimiento son obligatorios.' });
+      return;
+    }
+    const categoria = String(body.categoria || 'Hogar').trim() || 'Hogar';
+    const personaId = body.persona_id ? Number(body.persona_id) : null;
+    const vehiculoId = body.vehiculo_id ? Number(body.vehiculo_id) : null;
+    const diasAntes = Math.max(1, Math.min(90, Number(body.avisar_dias_antes ?? 7) || 7));
+    const recurrente = ALLOWED_RECURRENCE.has(String(body.recurrente || '')) ? String(body.recurrente) : 'ninguno';
+    const completado = body.completado ? 1 : 0;
+    const notas = String(body.notas || '').trim();
+
+    db.prepare(
+      "UPDATE recordatorios SET titulo = ?, categoria = ?, persona_id = ?, vehiculo_id = ?, fecha_vencimiento = ?, avisar_dias_antes = ?, recurrente = ?, completado = ?, notas = ?, updated_at = datetime('now') WHERE id = ?"
+    ).run(titulo, categoria, personaId, vehiculoId, fecha, diasAntes, recurrente, completado, notas, id);
+
+    const updated = db
+      .prepare(
+        "SELECT r.*, p.nombre || ' ' || p.apellidos AS persona_nombre, v.matricula AS vehiculo_matricula FROM recordatorios r LEFT JOIN personas p ON p.id = r.persona_id LEFT JOIN vehiculos v ON v.id = r.vehiculo_id WHERE r.id = ?"
+      )
+      .get(id);
+    if (!updated) {
+      res.status(404).json({ error: 'Recordatorio no encontrado.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete('/api/recordatorios/:id', requireAuth(['editor', 'admin']), (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido' });
+      return;
+    }
+    db.prepare('DELETE FROM recordatorios WHERE id = ?').run(id);
+    res.json({ deleted: true, id });
+  });
+
+  // =========================================================================
+  // CONFIGURACIÓN SMTP Y RECORDATORIOS POR CORREO (SOLO ADMIN)
+  // =========================================================================
+  function buildPublicSmtpResponse(cfg: Record<string, unknown>) {
+    const daysBefore = Math.max(1, Math.min(90, Number(cfg.days_before ?? 7)));
+    const exp = collectFamilyExpirations(db, daysBefore);
+    const dueNow = exp.items.filter((it) => {
+      const w = Math.max(1, it.avisar_dias_antes || daysBefore);
+      return it.dias_restantes >= 0 && it.dias_restantes <= w;
+    });
+
+    return {
+      enabled: Number(cfg.enabled || 0) === 1,
+      host: String(cfg.host || ''),
+      port: Number(cfg.port || 587),
+      encryption: (String(cfg.encryption || 'tls') as 'tls' | 'ssl' | 'none') || 'tls',
+      username: String(cfg.username || ''),
+      has_password: Boolean(cfg.password_enc),
+      from_email: String(cfg.from_email || ''),
+      from_name: String(cfg.from_name || 'MDF — Archivo Familiar'),
+      recipients: String(cfg.recipients || ''),
+      days_before: daysBefore,
+      send_on_expiry_day: cfg.send_on_expiry_day === undefined || Number(cfg.send_on_expiry_day) === 1,
+      last_run_at: (cfg.last_run_at as string | null) || null,
+      last_status: (cfg.last_status as string | null) || null,
+      last_message: (cfg.last_message as string | null) || null,
+      pending_due_count: dueNow.length,
+    };
+  }
+
+  app.get('/api/admin/smtp', requireAuth(['admin']), (_req: Request, res: Response) => {
+    const cfg = getSmtpSettingsRow(db);
+    res.json(buildPublicSmtpResponse(cfg));
+  });
+
+  app.put('/api/admin/smtp', requireAuth(['admin']), (req: Request, res: Response) => {
+    const body = req.body || {};
+    const cur = getSmtpSettingsRow(db);
+
+    const enabled = body.enabled ? 1 : 0;
+    const host = String(body.host || '').trim();
+    const port = Math.max(1, Math.min(65535, Number(body.port ?? 587) || 587));
+    const enc = ['tls', 'ssl', 'none'].includes(String(body.encryption || '')) ? String(body.encryption) : 'tls';
+    const username = String(body.username || '').trim();
+    const fromEmail = String(body.from_email || username).trim();
+    const fromName = String(body.from_name || 'MDF — Archivo Familiar').trim() || 'MDF — Archivo Familiar';
+    const recipients = String(body.recipients || '').trim();
+    const daysBefore = Math.max(1, Math.min(90, Number(body.days_before ?? 7) || 7));
+    const sendOnDue = body.send_on_expiry_day === undefined || body.send_on_expiry_day ? 1 : 0;
+
+    let passEnc = (cur.password_enc as string | null) || null;
+    if (body.clear_password) {
+      passEnc = null;
+    } else if (body.password !== undefined && String(body.password) !== '') {
+      passEnc = encryptSmtpSecret(String(body.password), DATA_DIR);
+    }
+
+    db.prepare(`
+      UPDATE smtp_config
+      SET enabled = ?, host = ?, port = ?, encryption = ?, username = ?, password_enc = ?,
+          from_email = ?, from_name = ?, recipients = ?, days_before = ?, send_on_expiry_day = ?,
+          updated_at = datetime('now')
+      WHERE id = 1
+    `).run(enabled, host, port, enc, username, passEnc, fromEmail, fromName, recipients, daysBefore, sendOnDue);
+
+    res.json(buildPublicSmtpResponse(getSmtpSettingsRow(db)));
+  });
+
+  app.post('/api/admin/smtp/test', requireAuth(['admin']), async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const cur = getSmtpSettingsRow(db);
+      const host = String(body.host ?? cur.host ?? '').trim();
+      const port = Math.max(1, Math.min(65535, Number(body.port ?? cur.port ?? 587) || 587));
+      const rawEnc = String(body.encryption ?? cur.encryption ?? 'tls');
+      const encryption = (['tls', 'ssl', 'none'].includes(rawEnc) ? rawEnc : 'tls') as 'tls' | 'ssl' | 'none';
+      const username = String(body.username ?? cur.username ?? '').trim();
+      const password =
+        body.password !== undefined && String(body.password) !== ''
+          ? String(body.password)
+          : decryptSmtpSecret(cur.password_enc as string | null, DATA_DIR);
+      const fromEmail = String(body.from_email ?? cur.from_email ?? username).trim();
+      const fromName = String(body.from_name ?? cur.from_name ?? 'MDF — Archivo Familiar').trim();
+      const testEmail = String(body.test_email || '').trim();
+      const recipientsRaw = testEmail || String(body.recipients ?? cur.recipients ?? '');
+      const toList = recipientsRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      await sendSmtpEmail(
+        { host, port, encryption, username, password, from_email: fromEmail, from_name: fromName },
+        toList,
+        'MDF — Prueba de conexión SMTP correcta',
+        'Hola,\n\nLa configuración SMTP de MDF — Archivo Familiar funciona correctamente.\nRecibirás avisos automáticos antes de que caduquen DNI, pasaportes, ITV, seguros o recordatorios.',
+        '<div style="background:#09090B;color:#f4f4f5;padding:20px;font-family:Arial,sans-serif;"><div style="max-width:520px;margin:0 auto;background:#121216;border:1px solid #27272a;border-radius:10px;padding:20px;"><h2 style="color:#ef4444;margin-top:0;">MDF — Prueba SMTP correcta</h2><p style="color:#d4d4d8;font-size:14px;">Tu servidor SMTP está correctamente configurado y enviará avisos automáticos antes de que caduquen documentos, ITV, pasaportes o seguros familiares.</p></div></div>'
+      );
+      res.json({ ok: true, message: `Correo de prueba enviado a ${toList.join(', ')}` });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error enviando correo de prueba';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/admin/smtp/run-reminders', requireAuth(['admin']), async (req: Request, res: Response) => {
+    try {
+      const force = Boolean(req.body?.force);
+      const result = await dispatchDueReminders(db, DATA_DIR, force);
+      res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error ejecutando recordatorios SMTP';
+      res.status(400).json({ error: msg });
+    }
   });
 
   // =========================================================================
@@ -1049,10 +1408,10 @@ async function startServer() {
             (SELECT COUNT(*) FROM multas m WHERE m.persona_id = p.id) AS total_multas,
             (SELECT '/api/files/documento/' || d.id FROM documentos d WHERE d.persona_id = p.id AND (d.es_principal_dni = 1 OR d.tipo = 'DNI') ORDER BY d.es_principal_dni DESC, d.id ASC LIMIT 1) AS dni_preview_url
           FROM personas p
-          WHERE p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ? OR p.num_soporte LIKE ? OR p.telefono LIKE ? OR p.email LIKE ? OR p.ciudad LIKE ?
+          WHERE p.nombre LIKE ? OR p.apellidos LIKE ? OR p.parentesco LIKE ? OR p.dni LIKE ? OR p.num_soporte LIKE ? OR p.pasaporte_num LIKE ? OR p.telefono LIKE ? OR p.email LIKE ? OR p.ciudad LIKE ?
           ORDER BY p.apellidos ASC, p.nombre ASC
         `)
-        .all(like, like, like, like, like, like, like);
+        .all(like, like, like, like, like, like, like, like, like);
       res.json(rows);
       return;
     }
@@ -1134,18 +1493,28 @@ async function startServer() {
       const result = db
         .prepare(`
           INSERT INTO personas (
-            nombre, apellidos, dni, num_soporte, fecha_nacimiento, fecha_validez,
-            lugar_nacimiento, nacionalidad, sexo, telefono, email, direccion, ciudad, codigo_postal, notas
+            nombre, apellidos, parentesco, dni, num_soporte, fecha_nacimiento, fecha_validez,
+            pasaporte_num, pasaporte_validez, carnet_validez, seguridad_social, seguro_medico,
+            grupo_sanguineo, alergias, lugar_nacimiento, nacionalidad, sexo,
+            telefono, email, direccion, ciudad, codigo_postal, notas
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           nombre,
           apellidos,
+          String(body.parentesco || '').trim(),
           dni,
           String(body.num_soporte || '').trim().toUpperCase(),
           body.fecha_nacimiento ? String(body.fecha_nacimiento) : null,
           body.fecha_validez ? String(body.fecha_validez) : null,
+          String(body.pasaporte_num || '').trim().toUpperCase(),
+          body.pasaporte_validez ? String(body.pasaporte_validez) : null,
+          body.carnet_validez ? String(body.carnet_validez) : null,
+          String(body.seguridad_social || '').trim().toUpperCase(),
+          String(body.seguro_medico || '').trim(),
+          String(body.grupo_sanguineo || '').trim().toUpperCase(),
+          String(body.alergias || '').trim(),
           String(body.lugar_nacimiento || '').trim(),
           String(body.nacionalidad || '').trim(),
           String(body.sexo || '').trim(),
@@ -1187,17 +1556,26 @@ async function startServer() {
     try {
       db.prepare(`
         UPDATE personas
-        SET nombre = ?, apellidos = ?, dni = ?, num_soporte = ?, fecha_nacimiento = ?, fecha_validez = ?,
-            lugar_nacimiento = ?, nacionalidad = ?, sexo = ?, telefono = ?, email = ?, direccion = ?,
-            ciudad = ?, codigo_postal = ?, notas = ?, updated_at = datetime('now')
+        SET nombre = ?, apellidos = ?, parentesco = ?, dni = ?, num_soporte = ?, fecha_nacimiento = ?, fecha_validez = ?,
+            pasaporte_num = ?, pasaporte_validez = ?, carnet_validez = ?, seguridad_social = ?, seguro_medico = ?,
+            grupo_sanguineo = ?, alergias = ?, lugar_nacimiento = ?, nacionalidad = ?, sexo = ?,
+            telefono = ?, email = ?, direccion = ?, ciudad = ?, codigo_postal = ?, notas = ?, updated_at = datetime('now')
         WHERE id = ?
       `).run(
         nombre,
         apellidos,
+        String(body.parentesco || '').trim(),
         dni,
         String(body.num_soporte || '').trim().toUpperCase(),
         body.fecha_nacimiento ? String(body.fecha_nacimiento) : null,
         body.fecha_validez ? String(body.fecha_validez) : null,
+        String(body.pasaporte_num || '').trim().toUpperCase(),
+        body.pasaporte_validez ? String(body.pasaporte_validez) : null,
+        body.carnet_validez ? String(body.carnet_validez) : null,
+        String(body.seguridad_social || '').trim().toUpperCase(),
+        String(body.seguro_medico || '').trim(),
+        String(body.grupo_sanguineo || '').trim().toUpperCase(),
+        String(body.alergias || '').trim(),
         String(body.lugar_nacimiento || '').trim(),
         String(body.nacionalidad || '').trim(),
         String(body.sexo || '').trim(),
@@ -1347,8 +1725,8 @@ async function startServer() {
       const archivoUrl = `/uploads/${req.file.filename}`;
       const result = db
         .prepare(`
-          INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, notas)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           personaId,
@@ -1367,6 +1745,7 @@ async function startServer() {
           1,
           previewSize,
           body.fecha_documento ? String(body.fecha_documento) : null,
+          body.fecha_caducidad ? String(body.fecha_caducidad) : null,
           String(body.notas || '').trim()
         );
 
@@ -1452,13 +1831,14 @@ async function startServer() {
     }
 
     db.prepare(
-      'UPDATE documentos SET vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, notas = ? WHERE id = ?'
+      'UPDATE documentos SET vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, fecha_caducidad = ?, notas = ? WHERE id = ?'
     ).run(
       vehiculoId,
       titulo,
       tipo,
       esPrincipal,
       body.fecha_documento ? String(body.fecha_documento) : null,
+      body.fecha_caducidad ? String(body.fecha_caducidad) : null,
       String(body.notas || '').trim(),
       id
     );
@@ -1581,8 +1961,8 @@ async function startServer() {
     try {
       const result = db
         .prepare(`
-          INSERT INTO vehiculos (persona_id, matricula, marca, modelo, anio, color, bastidor, fecha_itv, seguro_compania, estado, notas)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO vehiculos (persona_id, matricula, marca, modelo, anio, color, bastidor, fecha_itv, fecha_seguro, seguro_compania, num_poliza, estado, notas)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           personaId,
@@ -1593,7 +1973,9 @@ async function startServer() {
           String(body.color || '').trim(),
           String(body.bastidor || '').trim().toUpperCase(),
           body.fecha_itv ? String(body.fecha_itv) : null,
+          body.fecha_seguro ? String(body.fecha_seguro) : null,
           String(body.seguro_compania || '').trim(),
+          String(body.num_poliza || '').trim().toUpperCase(),
           estado,
           String(body.notas || '').trim()
         );
@@ -1631,7 +2013,7 @@ async function startServer() {
     try {
       db.prepare(`
         UPDATE vehiculos
-        SET persona_id = ?, matricula = ?, marca = ?, modelo = ?, anio = ?, color = ?, bastidor = ?, fecha_itv = ?, seguro_compania = ?, estado = ?, notas = ?
+        SET persona_id = ?, matricula = ?, marca = ?, modelo = ?, anio = ?, color = ?, bastidor = ?, fecha_itv = ?, fecha_seguro = ?, seguro_compania = ?, num_poliza = ?, estado = ?, notas = ?
         WHERE id = ?
       `).run(
         personaId,
@@ -1642,7 +2024,9 @@ async function startServer() {
         String(body.color || '').trim(),
         String(body.bastidor || '').trim().toUpperCase(),
         body.fecha_itv ? String(body.fecha_itv) : null,
+        body.fecha_seguro ? String(body.fecha_seguro) : null,
         String(body.seguro_compania || '').trim(),
+        String(body.num_poliza || '').trim().toUpperCase(),
         estado,
         String(body.notas || '').trim(),
         id
@@ -1864,9 +2248,14 @@ async function startServer() {
   // =========================================================================
   const kitFiles = [
     'install.sh',
+    'update.sh',
+    'backup.sh',
     'schema.sql',
     'config/config.example.php',
     'config/db.php',
+    'config/smtp.php',
+    'config/reminders.php',
+    'cli/send_reminders.php',
     'migrations/migrate.php',
     'apache/mdf.conf',
     'public/.htaccess',
@@ -1879,14 +2268,17 @@ async function startServer() {
     'api/documentos.php',
     'api/vehiculos.php',
     'api/multas.php',
+    'api/recordatorios.php',
+    'api/vencimientos.php',
+    'api/smtp.php',
     'api/files.php',
     'api/system.php',
   ];
 
   app.get('/api/ubuntu-kit', requireAuth(['admin']), (_req: Request, res: Response) => {
     const files = kitFiles.map((rel) => {
-      const full = rel === 'install.sh'
-        ? path.resolve(ROOT_DIR, 'install.sh')
+      const full = ['install.sh', 'update.sh', 'backup.sh'].includes(rel)
+        ? path.resolve(ROOT_DIR, rel)
         : path.resolve(UBUNTU_KIT_DIR, rel);
       const content = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
       return { path: rel, content };
@@ -1899,18 +2291,20 @@ async function startServer() {
       '#!/usr/bin/env bash',
       'set -euo pipefail',
       '',
-      '# Paquete autodesplegable para Ubuntu Server (PHP + MariaDB + Apache2)',
-      'WORK_DIR="/tmp/crimsondb_setup_$$"',
-      'mkdir -p "${WORK_DIR}/config" "${WORK_DIR}/api"',
+      '# Paquete autodesplegable MDF para Ubuntu Server (PHP + MariaDB + Apache2)',
+      'WORK_DIR="/tmp/mdf_setup_$$"',
+      'mkdir -p "${WORK_DIR}/config" "${WORK_DIR}/api" "${WORK_DIR}/cli" "${WORK_DIR}/migrations" "${WORK_DIR}/apache" "${WORK_DIR}/public"',
       'trap \'rm -rf "${WORK_DIR}"\' EXIT',
       '',
     ];
 
     for (const rel of kitFiles) {
-      const full = path.resolve(UBUNTU_KIT_DIR, rel);
+      const full = ['install.sh', 'update.sh', 'backup.sh'].includes(rel)
+        ? path.resolve(ROOT_DIR, rel)
+        : path.resolve(UBUNTU_KIT_DIR, rel);
       if (!fs.existsSync(full)) continue;
       const content = fs.readFileSync(full, 'utf8');
-      const marker = 'CRIMSON_EOF_' + crypto.randomBytes(6).toString('hex').toUpperCase();
+      const marker = 'MDF_EOF_' + crypto.randomBytes(6).toString('hex').toUpperCase();
       lines.push(`cat <<'${marker}' > "\${WORK_DIR}/${rel}"`);
       lines.push(content.replace(/\r\n/g, '\n'));
       lines.push(marker);
@@ -1921,7 +2315,7 @@ async function startServer() {
     lines.push('bash "${WORK_DIR}/install.sh"');
 
     res.setHeader('Content-Type', 'application/x-sh; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="instalar_expediente_ubuntu.sh"');
+    res.setHeader('Content-Disposition', 'attachment; filename="instalar_mdf_ubuntu.sh"');
     res.send(lines.join('\n'));
   });
 
@@ -1944,8 +2338,19 @@ async function startServer() {
     });
   }
 
+  // Planificador automático de recordatorios SMTP en segundo plano (cada 6h)
+  const runAutoReminders = () => {
+    dispatchDueReminders(db, DATA_DIR, false).catch(() => {
+      // Fallo silenciado en ejecución automática; visible en estado SMTP de administración
+    });
+  };
+  const startupTimer = setTimeout(runAutoReminders, 15000);
+  startupTimer.unref();
+  const periodicTimer = setInterval(runAutoReminders, 6 * 60 * 60 * 1000);
+  periodicTimer.unref();
+
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CrimsonDB escuchando en http://0.0.0.0:${PORT}`);
+    console.log(`MDF — Archivo Familiar escuchando en http://0.0.0.0:${PORT}`);
   });
 }
 

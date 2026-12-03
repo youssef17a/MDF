@@ -39,6 +39,11 @@ try {
                 require __DIR__ . '/usuarios.php';
                 break;
             }
+            if ($seg1 === 'smtp') {
+                $routeAction = $seg2; // '' | 'test' | 'run-reminders'
+                require __DIR__ . '/smtp.php';
+                break;
+            }
             json_error('Ruta de administración no encontrada', 404);
 
         case 'usuarios':
@@ -66,6 +71,16 @@ try {
             $routeId = ctype_digit($seg1) ? (int) $seg1 : null;
             $routeSub = $seg2;
             require __DIR__ . '/multas.php';
+            break;
+
+        case 'recordatorios':
+            $routeId = ctype_digit($seg1) ? (int) $seg1 : null;
+            $routeSub = $seg2;
+            require __DIR__ . '/recordatorios.php';
+            break;
+
+        case 'vencimientos':
+            require __DIR__ . '/vencimientos.php';
             break;
 
         case 'files':

@@ -12,10 +12,13 @@ const ALLOWED_TIPOS = [
     'DNI',
     'Pasaporte',
     'Carnet Conducir',
+    'Tarjeta Sanitaria',
+    'Libro Familia',
     'Declaración',
     'Permiso Circulación',
     'ITV / Ficha Técnica',
     'Seguro',
+    'Factura / Garantía',
     'Contrato',
     'Multa PDF',
     'Otro',
@@ -107,6 +110,7 @@ try {
         $esRaw = $_POST['es_principal_dni'] ?? '0';
         $esPrincipalDni = ($personaId !== null && ($esRaw === '1' || $esRaw === 'true' || $esRaw === true)) ? 1 : 0;
         $fechaDoc = trim((string) ($_POST['fecha_documento'] ?? ''));
+        $fechaCad = trim((string) ($_POST['fecha_caducidad'] ?? ''));
         $notas = trim((string) ($_POST['notas'] ?? ''));
 
         if (($personaId === null && $vehiculoId === null) || $titulo === '') {
@@ -170,8 +174,8 @@ try {
         $previewSize = substr(trim((string) ($_POST['preview_size'] ?? $defaultPreview)), 0, 16) ?: 'md';
 
         $stmt = $pdo->prepare('
-            INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, notas)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO documentos (persona_id, vehiculo_id, titulo, tipo, es_principal_dni, archivo_url, nombre_archivo, mime_type, crop_x, crop_y, crop_w, crop_h, rotacion, pagina_pdf, preview_size, fecha_documento, fecha_caducidad, notas)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $stmt->execute([
             $personaId,
@@ -190,6 +194,7 @@ try {
             $paginaPdf,
             $previewSize,
             $fechaDoc !== '' ? $fechaDoc : null,
+            $fechaCad !== '' ? $fechaCad : null,
             $notas,
         ]);
 
@@ -240,13 +245,14 @@ try {
                 $clear->execute([$personaId]);
             }
 
-            $stmt = $pdo->prepare('UPDATE documentos SET vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, notas = ? WHERE id = ?');
+            $stmt = $pdo->prepare('UPDATE documentos SET vehiculo_id = ?, titulo = ?, tipo = ?, es_principal_dni = ?, fecha_documento = ?, fecha_caducidad = ?, notas = ? WHERE id = ?');
             $stmt->execute([
                 $vehiculoId,
                 $titulo,
                 $tipo,
                 $esPrincipal,
                 !empty($data['fecha_documento']) ? (string) $data['fecha_documento'] : null,
+                !empty($data['fecha_caducidad']) ? (string) $data['fecha_caducidad'] : null,
                 trim((string) ($data['notas'] ?? '')),
                 $targetId,
             ]);

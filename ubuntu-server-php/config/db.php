@@ -200,6 +200,45 @@ function safe_delete_stored_file(?string $storedName): void
     }
 }
 
+function get_smtp_cipher_key(): string
+{
+    $cfg = load_mdf_config();
+    $seed = (string) ($cfg['app']['smtp_secret'] ?? ($cfg['db']['pass'] ?? 'mdf-default-local-seed'));
+    return hash_hmac('sha256', 'mdf-smtp-aes-key-v1', $seed, true);
+}
+
+function encrypt_secret(string $plaintext): string
+{
+    if ($plaintext === '') {
+        return '';
+    }
+    $key = get_smtp_cipher_key();
+    $iv = random_bytes(12);
+    $tag = '';
+    $cipher = openssl_encrypt($plaintext, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+    if ($cipher === false) {
+        throw new RuntimeException('No se pudo cifrar el secreto SMTP.');
+    }
+    return base64_encode($iv . $tag . $cipher);
+}
+
+function decrypt_secret(?string $encoded): string
+{
+    if ($encoded === null || $encoded === '') {
+        return '';
+    }
+    $raw = base64_decode($encoded, true);
+    if ($raw === false || strlen($raw) <= 28) {
+        return '';
+    }
+    $iv = substr($raw, 0, 12);
+    $tag = substr($raw, 12, 16);
+    $cipher = substr($raw, 28);
+    $key = get_smtp_cipher_key();
+    $plain = openssl_decrypt($cipher, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+    return $plain === false ? '' : $plain;
+}
+
 /**
  * Parsea peticiones PUT multipart/form-data (PHP solo rellena $_POST/$_FILES en POST).
  * Devuelve ['fields' => array, 'file' => ?array('tmp_name', 'name', 'size', 'cleanup')].

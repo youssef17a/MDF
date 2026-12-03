@@ -86,10 +86,10 @@ try {
         if ($q !== '') {
             $like = '%' . $q . '%';
             $stmt = $pdo->prepare($baseSelect . '
-                WHERE p.nombre LIKE ? OR p.apellidos LIKE ? OR p.dni LIKE ? OR p.num_soporte LIKE ? OR p.telefono LIKE ? OR p.email LIKE ? OR p.ciudad LIKE ?
+                WHERE p.nombre LIKE ? OR p.apellidos LIKE ? OR p.parentesco LIKE ? OR p.dni LIKE ? OR p.num_soporte LIKE ? OR p.pasaporte_num LIKE ? OR p.telefono LIKE ? OR p.email LIKE ? OR p.ciudad LIKE ?
                 ORDER BY p.apellidos ASC, p.nombre ASC
             ');
-            $stmt->execute([$like, $like, $like, $like, $like, $like, $like]);
+            $stmt->execute([$like, $like, $like, $like, $like, $like, $like, $like, $like]);
         } else {
             $stmt = $pdo->query($baseSelect . ' ORDER BY p.apellidos ASC, p.nombre ASC');
         }
@@ -110,16 +110,29 @@ try {
         }
 
         $stmt = $pdo->prepare('
-            INSERT INTO personas (nombre, apellidos, dni, num_soporte, fecha_nacimiento, fecha_validez, lugar_nacimiento, nacionalidad, sexo, telefono, email, direccion, ciudad, codigo_postal, notas)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO personas (
+                nombre, apellidos, parentesco, dni, num_soporte, fecha_nacimiento, fecha_validez,
+                pasaporte_num, pasaporte_validez, carnet_validez, seguridad_social, seguro_medico,
+                grupo_sanguineo, alergias, lugar_nacimiento, nacionalidad, sexo,
+                telefono, email, direccion, ciudad, codigo_postal, notas
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $stmt->execute([
             $nombre,
             $apellidos,
+            trim((string) ($data['parentesco'] ?? '')),
             $dni,
             strtoupper(trim((string) ($data['num_soporte'] ?? ''))),
             !empty($data['fecha_nacimiento']) ? (string) $data['fecha_nacimiento'] : null,
             !empty($data['fecha_validez']) ? (string) $data['fecha_validez'] : null,
+            strtoupper(trim((string) ($data['pasaporte_num'] ?? ''))),
+            !empty($data['pasaporte_validez']) ? (string) $data['pasaporte_validez'] : null,
+            !empty($data['carnet_validez']) ? (string) $data['carnet_validez'] : null,
+            strtoupper(trim((string) ($data['seguridad_social'] ?? ''))),
+            trim((string) ($data['seguro_medico'] ?? '')),
+            strtoupper(trim((string) ($data['grupo_sanguineo'] ?? ''))),
+            trim((string) ($data['alergias'] ?? '')),
             trim((string) ($data['lugar_nacimiento'] ?? '')),
             trim((string) ($data['nacionalidad'] ?? '')),
             trim((string) ($data['sexo'] ?? '')),
@@ -156,16 +169,27 @@ try {
 
         $stmt = $pdo->prepare('
             UPDATE personas
-            SET nombre = ?, apellidos = ?, dni = ?, num_soporte = ?, fecha_nacimiento = ?, fecha_validez = ?, lugar_nacimiento = ?, nacionalidad = ?, sexo = ?, telefono = ?, email = ?, direccion = ?, ciudad = ?, codigo_postal = ?, notas = ?
+            SET nombre = ?, apellidos = ?, parentesco = ?, dni = ?, num_soporte = ?, fecha_nacimiento = ?, fecha_validez = ?,
+                pasaporte_num = ?, pasaporte_validez = ?, carnet_validez = ?, seguridad_social = ?, seguro_medico = ?,
+                grupo_sanguineo = ?, alergias = ?, lugar_nacimiento = ?, nacionalidad = ?, sexo = ?,
+                telefono = ?, email = ?, direccion = ?, ciudad = ?, codigo_postal = ?, notas = ?
             WHERE id = ?
         ');
         $stmt->execute([
             $nombre,
             $apellidos,
+            trim((string) ($data['parentesco'] ?? '')),
             $dni,
             strtoupper(trim((string) ($data['num_soporte'] ?? ''))),
             !empty($data['fecha_nacimiento']) ? (string) $data['fecha_nacimiento'] : null,
             !empty($data['fecha_validez']) ? (string) $data['fecha_validez'] : null,
+            strtoupper(trim((string) ($data['pasaporte_num'] ?? ''))),
+            !empty($data['pasaporte_validez']) ? (string) $data['pasaporte_validez'] : null,
+            !empty($data['carnet_validez']) ? (string) $data['carnet_validez'] : null,
+            strtoupper(trim((string) ($data['seguridad_social'] ?? ''))),
+            trim((string) ($data['seguro_medico'] ?? '')),
+            strtoupper(trim((string) ($data['grupo_sanguineo'] ?? ''))),
+            trim((string) ($data['alergias'] ?? '')),
             trim((string) ($data['lugar_nacimiento'] ?? '')),
             trim((string) ($data['nacionalidad'] ?? '')),
             trim((string) ($data['sexo'] ?? '')),

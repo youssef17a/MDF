@@ -85,15 +85,22 @@ export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
 }
 
 export async function downloadAuthenticatedFile(url: string, filename?: string | null) {
-  const res = await apiFetch(url);
+  const downloadUrl = url.startsWith('/api/files/')
+    ? `${url}${url.includes('?') ? '&' : '?'}download=1`
+    : url;
+  const res = await apiFetch(downloadUrl);
   if (!res.ok) {
     throw new Error('No se pudo descargar el archivo');
   }
+  const cd = res.headers.get('Content-Disposition') || '';
+  const match = /filename="?([^";\r\n]+)"?/i.exec(cd);
+  const resolvedName = (filename && filename.trim()) || match?.[1] || 'documento';
+
   const blob = await res.blob();
   const objUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = objUrl;
-  a.download = filename || 'documento';
+  a.download = resolvedName;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

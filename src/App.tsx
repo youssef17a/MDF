@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
+  Cake,
   Car,
   CheckCircle2,
   Database,
@@ -33,7 +35,13 @@ import {
 } from './components/Modals';
 import { PersonaDetailView } from './components/PersonaDetailView';
 import { VehiculoDocumentsModal } from './components/VehiculoDocumentsModal';
-import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api';
+import { VencimientosView } from './components/VencimientosView';
+import {
+  apiFetch,
+  downloadAuthenticatedFile,
+  setAuthToken,
+  setUnauthorizedHandler,
+} from './lib/api';
 import { downloadCsv, getExpirationStatus } from './lib/utils';
 import type {
   AuthUser,
@@ -43,21 +51,33 @@ import type {
   Multa,
   Persona,
   PersonaDetalle,
+  Recordatorio,
   TipoDocumento,
   Vehiculo,
+  VencimientosResponse,
 } from './types';
 
-type NavTab = 'resumen' | 'personas' | 'documentos' | 'vehiculos' | 'multas' | 'admin';
+type NavTab =
+  | 'resumen'
+  | 'personas'
+  | 'documentos'
+  | 'vehiculos'
+  | 'multas'
+  | 'vencimientos'
+  | 'admin';
 
 const DOC_FILTERS: Array<'Todos' | TipoDocumento> = [
   'Todos',
   'DNI',
   'Pasaporte',
   'Carnet Conducir',
+  'Tarjeta Sanitaria',
+  'Libro Familia',
   'Declaración',
   'Permiso Circulación',
   'ITV / Ficha Técnica',
   'Seguro',
+  'Factura / Garantía',
   'Contrato',
   'Multa PDF',
   'Otro',
@@ -88,6 +108,8 @@ export default function App() {
   const [vehiculos, setVehiculos] = useState<Vehiculo[]>([]);
   const [multas, setMultas] = useState<Multa[]>([]);
   const [multaFilter, setMultaFilter] = useState<'Todas' | EstadoMulta>('Todas');
+  const [vencimientos, setVencimientos] = useState<VencimientosResponse | null>(null);
+  const [recordatorios, setRecordatorios] = useState<Recordatorio[]>([]);
 
   // Modales globales
   const [personaModal, setPersonaModal] = useState<{ open: boolean; item?: Persona | null }>({
@@ -149,7 +171,7 @@ export default function App() {
     if (!currentUser) return;
     setLoading(true);
     try {
-      const [statsRes, perRes, docRes, vehRes, mulRes] = await Promise.all([
+      const [statsRes, perRes, docRes, vehRes, mulRes, vencRes, recRes] = await Promise.all([
         apiFetch('/api/stats').then((r) => r.json()),
         apiFetch(`/api/personas?q=${encodeURIComponent(search)}`).then((r) => r.json()),
         apiFetch(
@@ -163,6 +185,10 @@ export default function App() {
             multaFilter !== 'Todas' ? `&estado=${encodeURIComponent(multaFilter)}` : ''
           }`
         ).then((r) => r.json()),
+        apiFetch('/api/vencimientos').then((r) => (r.ok ? r.json() : null)),
+        apiFetch(`/api/recordatorios?q=${encodeURIComponent(search)}`).then((r) =>
+          r.ok ? r.json() : []
+        ),
       ]);
 
       setStats(statsRes);
@@ -170,6 +196,8 @@ export default function App() {
       setDocumentos(Array.isArray(docRes) ? docRes : []);
       setVehiculos(Array.isArray(vehRes) ? vehRes : []);
       setMultas(Array.isArray(mulRes) ? mulRes : []);
+      setVencimientos(vencRes);
+      setRecordatorios(Array.isArray(recRes) ? recRes : []);
 
       if (selectedPersona) {
         const detailRes = await apiFetch(`/api/personas/${selectedPersona.id}`);
@@ -234,12 +262,25 @@ export default function App() {
     });
   };
 
-  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
+  const urgentCount = vencimientos?.counts.totalUrgent ?? stats?.vencimientosUrgentes ?? 0;
+
+  const navItems: Array<{
+    id: NavTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
     { id: 'resumen', label: 'Resumen General', icon: <LayoutDashboard className="w-4 h-4" /> },
-    { id: 'personas', label: 'Personas y DNI', icon: <Users className="w-4 h-4" /> },
+    { id: 'personas', label: 'Familia y Personas', icon: <Users className="w-4 h-4" /> },
     { id: 'documentos', label: 'Documentos', icon: <FolderOpen className="w-4 h-4" /> },
     { id: 'vehiculos', label: 'Vehículos', icon: <Car className="w-4 h-4" /> },
     { id: 'multas', label: 'Multas', icon: <ReceiptText className="w-4 h-4" /> },
+    {
+      id: 'vencimientos',
+      label: 'Vencimientos',
+      icon: <Bell className="w-4 h-4" />,
+      badge: urgentCount > 0 ? urgentCount : undefined,
+    },
   ];
 
   if (isAdmin) {
@@ -261,9 +302,12 @@ export default function App() {
           <div className="w-8 h-8 rounded-lg bg-red-600 flex items-center justify-center shrink-0">
             <Database className="w-4 h-4 text-white" />
           </div>
-          <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
-            CrimsonDB
-          </span>
+          <div className="min-w-0">
+            <div className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap leading-none">
+              MDF
+            </div>
+            <div className="text-[11px] text-zinc-500 mt-1 whitespace-nowrap">Archivo Familiar</div>
+          </div>
         </div>
 
         <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
@@ -276,14 +320,25 @@ export default function App() {
                   setTab(item.id);
                   if (item.id !== 'personas') setSelectedPersona(null);
                 }}
-                className={`flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-red-600 text-white'
                     : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
                 }`}
               >
-                {item.icon}
-                <span>{item.label}</span>
+                <span className="flex items-center gap-3">
+                  {item.icon}
+                  <span>{item.label}</span>
+                </span>
+                {item.badge !== undefined && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums ${
+                      active ? 'bg-black/30 text-white' : 'bg-red-950/70 text-red-300 border border-red-500/30'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -322,7 +377,7 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         <header className="px-6 py-4 border-b border-white/[0.08] bg-[#0B0B0E] flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-sm text-zinc-400">
-            <span className="text-zinc-200 font-medium">Expedientes</span>
+            <span className="text-zinc-200 font-medium">MDF</span>
             <span aria-hidden="true">/</span>
             <span className="text-red-400 font-medium">
               {selectedPersona
@@ -338,7 +393,7 @@ export default function App() {
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Buscar DNI, soporte, matrícula..."
+                  placeholder="Buscar DNI, pasaporte, matrícula..."
                   className="w-full bg-[#121216] border border-white/10 rounded-lg pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-red-500"
                 />
               </div>
@@ -387,6 +442,17 @@ export default function App() {
             </div>
           ) : tab === 'admin' && isAdmin ? (
             <AdminView currentUser={currentUser} />
+          ) : tab === 'vencimientos' ? (
+            <VencimientosView
+              vencimientos={vencimientos}
+              recordatorios={recordatorios}
+              personas={personas}
+              vehiculos={vehiculos}
+              canEdit={canEdit}
+              onRefresh={loadAll}
+              onOpenPersona={(pid) => openPersonaDetail(pid)}
+              onOpenVehiculos={() => setTab('vehiculos')}
+            />
           ) : tab === 'personas' && selectedPersona ? (
             <PersonaDetailView
               persona={selectedPersona}
@@ -405,10 +471,10 @@ export default function App() {
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
                   <h1 className="text-2xl sm:text-3xl font-semibold text-white tracking-tight">
-                    Resumen del Archivo Integral
+                    Resumen del Archivo Familiar MDF
                   </h1>
                   <p className="text-sm text-zinc-400 mt-1">
-                    Control de personas, documentación digitalizada, vehículos asignados y multas vinculadas.
+                    Control centralizado de familiares, documentación, vehículos, multas y alertas por correo.
                   </p>
                 </div>
                 {canEdit && (
@@ -421,7 +487,7 @@ export default function App() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                 <button
                   onClick={() => {
                     setSelectedPersona(null);
@@ -429,45 +495,58 @@ export default function App() {
                   }}
                   className="text-left bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl p-5 transition-colors"
                 >
-                  <div className="text-xs text-zinc-400">Personas registradas</div>
+                  <div className="text-xs text-zinc-400">Miembros familia</div>
                   <div className="text-3xl font-semibold font-mono tabular-nums text-white mt-2">
                     {stats?.personas ?? personas.length}
                   </div>
-                  <div className="text-xs text-zinc-500 mt-1">Fichas completas de DNI</div>
+                  <div className="text-xs text-zinc-500 mt-1">DNI, pasaportes y salud</div>
                 </button>
 
                 <button
                   onClick={() => setTab('documentos')}
                   className="text-left bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl p-5 transition-colors"
                 >
-                  <div className="text-xs text-zinc-400">Documentos archivados</div>
+                  <div className="text-xs text-zinc-400">Documentos</div>
                   <div className="text-3xl font-semibold font-mono tabular-nums text-white mt-2">
                     {stats?.documentos ?? documentos.length}
                   </div>
-                  <div className="text-xs text-zinc-500 mt-1">DNI, declaraciones y permisos</div>
+                  <div className="text-xs text-zinc-500 mt-1">Archivos y descargas</div>
                 </button>
 
                 <button
                   onClick={() => setTab('vehiculos')}
                   className="text-left bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl p-5 transition-colors"
                 >
-                  <div className="text-xs text-zinc-400">Vehículos asignados</div>
+                  <div className="text-xs text-zinc-400">Vehículos</div>
                   <div className="text-3xl font-semibold font-mono tabular-nums text-white mt-2">
                     {stats?.vehiculos ?? vehiculos.length}
                   </div>
-                  <div className="text-xs text-zinc-500 mt-1">Flota con matrícula e ITV</div>
+                  <div className="text-xs text-zinc-500 mt-1">ITV, pólizas y carpetas</div>
                 </button>
 
                 <button
                   onClick={() => setTab('multas')}
                   className="text-left bg-[#121216] border border-white/[0.08] hover:border-red-500/40 rounded-xl p-5 transition-colors"
                 >
-                  <div className="text-xs text-zinc-400">Multas registradas</div>
+                  <div className="text-xs text-zinc-400">Multas</div>
                   <div className="text-3xl font-semibold font-mono tabular-nums text-red-400 mt-2">
                     {stats?.multas?.total ?? multas.length}
                   </div>
                   <div className="text-xs text-zinc-500 mt-1 font-mono tabular-nums">
-                    {stats?.multas?.pendientes ?? 0} pendientes de gestionar
+                    {stats?.multas?.pendientes ?? 0} pendientes
+                  </div>
+                </button>
+
+                <button
+                  onClick={() => setTab('vencimientos')}
+                  className="text-left bg-[#121216] border border-amber-500/25 hover:border-red-500/40 rounded-xl p-5 transition-colors"
+                >
+                  <div className="text-xs text-zinc-400">Vencimientos ≤7d</div>
+                  <div className="text-3xl font-semibold font-mono tabular-nums text-amber-400 mt-2">
+                    {urgentCount}
+                  </div>
+                  <div className="text-xs text-zinc-500 mt-1 font-mono tabular-nums">
+                    {stats?.recordatoriosPendientes ?? recordatorios.filter((r) => !r.completado).length} recordatorios
                   </div>
                 </button>
               </div>
@@ -550,61 +629,81 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Avisos de caducidad próxima o vencida (DNI / ITV) */}
+              {/* Avisos unificados de caducidad próxima o vencida y cumpleaños */}
               {(() => {
-                const dniAlerts = personas
-                  .map((p) => ({ p, exp: getExpirationStatus(p.fecha_validez) }))
-                  .filter((item) => item.exp.status === 'expired' || item.exp.status === 'soon');
-                const itvAlerts = vehiculos
-                  .map((v) => ({ v, exp: getExpirationStatus(v.fecha_itv) }))
-                  .filter((item) => item.exp.status === 'expired' || item.exp.status === 'soon');
+                const soonItems = (vencimientos?.items || []).filter((i) => i.dias_restantes <= 30);
+                const birthdays = vencimientos?.birthdays || [];
 
-                if (dniAlerts.length === 0 && itvAlerts.length === 0) return null;
+                if (soonItems.length === 0 && birthdays.length === 0) return null;
 
                 return (
-                  <div className="bg-[#121216] border border-amber-500/25 rounded-xl p-5 space-y-3">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-                      <AlertTriangle className="w-4 h-4 text-amber-400" />
-                      Avisos de vencimiento (DNI / ITV)
+                  <div className="bg-[#121216] border border-amber-500/25 rounded-xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                        <AlertTriangle className="w-4 h-4 text-amber-400" />
+                        Avisos próximos (DNI, Pasaportes, ITV, Seguros, Documentos y Cumpleaños)
+                      </div>
+                      <button
+                        onClick={() => setTab('vencimientos')}
+                        className="text-xs text-red-400 hover:text-red-300 font-medium"
+                      >
+                        Abrir agenda completa →
+                      </button>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                      {dniAlerts.map(({ p, exp }) => (
-                        <button
-                          key={`dni-${p.id}`}
-                          onClick={() => openPersonaDetail(p.id)}
-                          className="text-left px-3.5 py-2.5 rounded-lg bg-[#09090B] border border-white/10 hover:border-red-500/40 flex items-center justify-between gap-2"
-                        >
-                          <span className="text-zinc-200 truncate">
-                            DNI · {p.nombre} {p.apellidos}
-                          </span>
-                          <span
-                            className={`font-mono shrink-0 ${
-                              exp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
-                            }`}
+
+                    {soonItems.length > 0 && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                        {soonItems.slice(0, 8).map((it) => (
+                          <button
+                            key={it.key}
+                            onClick={() =>
+                              it.persona_id
+                                ? openPersonaDetail(it.persona_id)
+                                : it.vehiculo_id
+                                  ? setTab('vehiculos')
+                                  : setTab('vencimientos')
+                            }
+                            className="text-left px-3.5 py-2.5 rounded-lg bg-[#09090B] border border-white/10 hover:border-red-500/40 flex items-center justify-between gap-2"
                           >
-                            {exp.label}
-                          </span>
-                        </button>
-                      ))}
-                      {itvAlerts.map(({ v, exp }) => (
-                        <button
-                          key={`itv-${v.id}`}
-                          onClick={() => (v.persona_id ? openPersonaDetail(v.persona_id) : setTab('vehiculos'))}
-                          className="text-left px-3.5 py-2.5 rounded-lg bg-[#09090B] border border-white/10 hover:border-red-500/40 flex items-center justify-between gap-2"
-                        >
-                          <span className="text-zinc-200 truncate">
-                            ITV · <span className="font-mono">{v.matricula}</span> ({v.marca} {v.modelo})
-                          </span>
-                          <span
-                            className={`font-mono shrink-0 ${
-                              exp.status === 'expired' ? 'text-red-400' : 'text-amber-400'
-                            }`}
+                            <span className="text-zinc-200 truncate">
+                              <span className="text-red-400 font-medium">{it.tipo}</span> · {it.titulo}
+                            </span>
+                            <span
+                              className={`font-mono shrink-0 ${
+                                it.dias_restantes < 0
+                                  ? 'text-red-400'
+                                  : it.dias_restantes <= 7
+                                    ? 'text-amber-300'
+                                    : 'text-zinc-400'
+                              }`}
+                            >
+                              {it.dias_restantes < 0
+                                ? `Caducado (${Math.abs(it.dias_restantes)}d)`
+                                : it.dias_restantes === 0
+                                  ? 'Hoy'
+                                  : `en ${it.dias_restantes}d`}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {birthdays.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06] text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                          <Cake className="w-3.5 h-3.5" /> Cumpleaños cercanos:
+                        </span>
+                        {birthdays.slice(0, 4).map((b) => (
+                          <button
+                            key={b.persona_id}
+                            onClick={() => openPersonaDetail(b.persona_id)}
+                            className="px-2.5 py-1 rounded bg-[#09090B] border border-white/10 hover:border-emerald-500/40 text-zinc-200"
                           >
-                            {exp.label}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
+                            {b.persona_nombre} ({b.dias_restantes === 0 ? '¡Hoy!' : `en ${b.dias_restantes}d`})
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -624,15 +723,33 @@ export default function App() {
                   <button
                     onClick={() =>
                       downloadCsv(
-                        'personas_crimsondb.csv',
-                        ['Nombre', 'Apellidos', 'DNI', 'Soporte', 'Nacimiento', 'Validez DNI', 'Teléfono', 'Email', 'Ciudad'],
+                        'personas_mdf.csv',
+                        [
+                          'Nombre',
+                          'Apellidos',
+                          'Parentesco',
+                          'DNI',
+                          'Soporte',
+                          'Nacimiento',
+                          'Validez DNI',
+                          'Pasaporte',
+                          'Validez Pasaporte',
+                          'Validez Carnet',
+                          'Teléfono',
+                          'Email',
+                          'Ciudad',
+                        ],
                         personas.map((p) => [
                           p.nombre,
                           p.apellidos,
+                          p.parentesco,
                           p.dni,
                           p.num_soporte,
                           p.fecha_nacimiento,
                           p.fecha_validez,
+                          p.pasaporte_num,
+                          p.pasaporte_validez,
+                          p.carnet_validez,
                           p.telefono,
                           p.email,
                           p.ciudad,
@@ -666,7 +783,7 @@ export default function App() {
                       <thead className="bg-[#0D0D11] text-xs text-zinc-400 border-b border-white/[0.08]">
                         <tr>
                           <th className="px-5 py-3.5 font-medium">Titular</th>
-                          <th className="px-5 py-3.5 font-medium">DNI / Soporte</th>
+                          <th className="px-5 py-3.5 font-medium">DNI / Pasaporte</th>
                           <th className="px-5 py-3.5 font-medium">Nacimiento / Validez</th>
                           <th className="px-5 py-3.5 font-medium">Contacto</th>
                           <th className="px-5 py-3.5 font-medium">Registros</th>
@@ -684,35 +801,57 @@ export default function App() {
                               <div className="font-medium text-white">
                                 {p.apellidos}, {p.nombre}
                               </div>
-                              {p.lugar_nacimiento && (
-                                <div className="text-xs text-zinc-500">{p.lugar_nacimiento}</div>
-                              )}
+                              <div className="text-xs text-zinc-500">
+                                {[p.parentesco, p.lugar_nacimiento].filter(Boolean).join(' · ') || '—'}
+                              </div>
                             </td>
                             <td className="px-5 py-3.5 font-mono tabular-nums">
                               <div className="text-red-400 font-medium">{p.dni}</div>
                               {p.num_soporte && (
                                 <div className="text-xs text-zinc-500">Sop: {p.num_soporte}</div>
                               )}
+                              {p.pasaporte_num && (
+                                <div className="text-xs text-zinc-400">Pas: {p.pasaporte_num}</div>
+                              )}
                             </td>
                             <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-zinc-300">
                               <div>Nac: {p.fecha_nacimiento || '—'}</div>
                               {(() => {
                                 const exp = getExpirationStatus(p.fecha_validez);
+                                const pasExp = getExpirationStatus(p.pasaporte_validez);
                                 return (
-                                  <div
-                                    className={
-                                      exp.status === 'expired'
-                                        ? 'text-red-400'
-                                        : exp.status === 'soon'
-                                          ? 'text-amber-400'
-                                          : 'text-zinc-500'
-                                    }
-                                  >
-                                    Val: {p.fecha_validez || '—'}
-                                    {exp.status === 'expired' || exp.status === 'soon'
-                                      ? ` (${exp.label})`
-                                      : ''}
-                                  </div>
+                                  <>
+                                    <div
+                                      className={
+                                        exp.status === 'expired'
+                                          ? 'text-red-400'
+                                          : exp.status === 'soon'
+                                            ? 'text-amber-400'
+                                            : 'text-zinc-500'
+                                      }
+                                    >
+                                      DNI: {p.fecha_validez || '—'}
+                                      {exp.status === 'expired' || exp.status === 'soon'
+                                        ? ` (${exp.label})`
+                                        : ''}
+                                    </div>
+                                    {p.pasaporte_validez && (
+                                      <div
+                                        className={
+                                          pasExp.status === 'expired'
+                                            ? 'text-red-400'
+                                            : pasExp.status === 'soon'
+                                              ? 'text-amber-400'
+                                              : 'text-zinc-500'
+                                        }
+                                      >
+                                        Pas: {p.pasaporte_validez}
+                                        {pasExp.status === 'expired' || pasExp.status === 'soon'
+                                          ? ` (${pasExp.label})`
+                                          : ''}
+                                      </div>
+                                    )}
+                                  </>
                                 );
                               })()}
                             </td>
@@ -842,10 +981,41 @@ export default function App() {
                           ) : null}
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-xs text-zinc-500">
-                          <span className="font-mono tabular-nums">
-                            {doc.fecha_documento || 'Sin fecha'}
-                          </span>
-                          <div className="flex items-center gap-3">
+                          <div className="min-w-0 font-mono tabular-nums truncate">
+                            <span>{doc.fecha_documento || 'Sin fecha'}</span>
+                            {doc.fecha_caducidad && (() => {
+                              const exp = getExpirationStatus(doc.fecha_caducidad);
+                              return (
+                                <span
+                                  className={`ml-2 ${
+                                    exp.status === 'expired'
+                                      ? 'text-red-400'
+                                      : exp.status === 'soon'
+                                        ? 'text-amber-400'
+                                        : 'text-zinc-400'
+                                  }`}
+                                >
+                                  · Cad: {doc.fecha_caducidad}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                downloadAuthenticatedFile(
+                                  doc.archivo_url,
+                                  doc.nombre_archivo || `${doc.titulo}.bin`
+                                );
+                              }}
+                              title="Descargar archivo original"
+                              className="inline-flex items-center gap-1 text-zinc-300 hover:text-white"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Descargar</span>
+                            </button>
                             {doc.persona_id ? (
                               <button
                                 type="button"
@@ -855,7 +1025,7 @@ export default function App() {
                                 }}
                                 className="text-zinc-300 hover:text-white"
                               >
-                                Ver ficha
+                                Ficha
                               </button>
                             ) : doc.vehiculo_id ? (
                               <button
@@ -867,7 +1037,7 @@ export default function App() {
                                 }}
                                 className="text-zinc-300 hover:text-white"
                               >
-                                Ver vehículo
+                                Vehículo
                               </button>
                             ) : null}
                             {canEdit && (
@@ -910,8 +1080,21 @@ export default function App() {
                   <button
                     onClick={() =>
                       downloadCsv(
-                        'vehiculos_crimsondb.csv',
-                        ['Matrícula', 'Marca', 'Modelo', 'Año', 'Titular', 'DNI Titular', 'ITV', 'Seguro', 'Bastidor', 'Estado'],
+                        'vehiculos_mdf.csv',
+                        [
+                          'Matrícula',
+                          'Marca',
+                          'Modelo',
+                          'Año',
+                          'Titular',
+                          'DNI Titular',
+                          'ITV',
+                          'Aseguradora',
+                          'Póliza',
+                          'Caducidad Seguro',
+                          'Bastidor',
+                          'Estado',
+                        ],
                         vehiculos.map((v) => [
                           v.matricula,
                           v.marca,
@@ -921,6 +1104,8 @@ export default function App() {
                           v.persona_dni,
                           v.fecha_itv,
                           v.seguro_compania,
+                          v.num_poliza,
+                          v.fecha_seguro,
                           v.bastidor,
                           v.estado,
                         ])
@@ -987,24 +1172,46 @@ export default function App() {
                             <td className="px-5 py-3.5 text-xs text-zinc-300">
                               {(() => {
                                 const itvExp = getExpirationStatus(v.fecha_itv);
+                                const segExp = getExpirationStatus(v.fecha_seguro);
                                 return (
-                                  <div
-                                    className={`font-mono tabular-nums ${
-                                      itvExp.status === 'expired'
-                                        ? 'text-red-400'
-                                        : itvExp.status === 'soon'
-                                          ? 'text-amber-400'
-                                          : ''
-                                    }`}
-                                  >
-                                    ITV: {v.fecha_itv || '—'}
-                                    {itvExp.status === 'expired' || itvExp.status === 'soon'
-                                      ? ` (${itvExp.label})`
-                                      : ''}
-                                  </div>
+                                  <>
+                                    <div
+                                      className={`font-mono tabular-nums ${
+                                        itvExp.status === 'expired'
+                                          ? 'text-red-400'
+                                          : itvExp.status === 'soon'
+                                            ? 'text-amber-400'
+                                            : ''
+                                      }`}
+                                    >
+                                      ITV: {v.fecha_itv || '—'}
+                                      {itvExp.status === 'expired' || itvExp.status === 'soon'
+                                        ? ` (${itvExp.label})`
+                                        : ''}
+                                    </div>
+                                    <div className="text-zinc-500">
+                                      {v.seguro_compania || 'Sin seguro'}
+                                      {v.num_poliza ? ` · Pól. ${v.num_poliza}` : ''}
+                                    </div>
+                                    {v.fecha_seguro && (
+                                      <div
+                                        className={`font-mono tabular-nums ${
+                                          segExp.status === 'expired'
+                                            ? 'text-red-400'
+                                            : segExp.status === 'soon'
+                                              ? 'text-amber-400'
+                                              : 'text-zinc-500'
+                                        }`}
+                                      >
+                                        Seguro: {v.fecha_seguro}
+                                        {segExp.status === 'expired' || segExp.status === 'soon'
+                                          ? ` (${segExp.label})`
+                                          : ''}
+                                      </div>
+                                    )}
+                                  </>
                                 );
                               })()}
-                              <div className="text-zinc-500">{v.seguro_compania || 'Sin seguro'}</div>
                             </td>
                             <td className="px-5 py-3.5 text-xs" onClick={(e) => e.stopPropagation()}>
                               <button
@@ -1094,7 +1301,7 @@ export default function App() {
                     <button
                       onClick={() =>
                         downloadCsv(
-                          'multas_crimsondb.csv',
+                          'multas_mdf.csv',
                           ['Expediente', 'Concepto', 'Persona', 'DNI', 'Matrícula', 'Fecha', 'Lugar', 'Estado'],
                           multas.map((m) => [
                             m.numero_expediente,
@@ -1184,34 +1391,50 @@ export default function App() {
                             </td>
                             <td className="px-5 py-3.5 text-xs">
                               {m.archivo_url ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setLightboxDoc({
-                                      id: -m.id,
-                                      persona_id: m.persona_id,
-                                      titulo: `Multa ${m.numero_expediente} — ${m.concepto}`,
-                                      tipo: 'Multa PDF',
-                                      es_principal_dni: 0,
-                                      archivo_url: m.archivo_url!,
-                                      nombre_archivo: m.nombre_archivo,
-                                      mime_type: m.mime_type,
-                                      crop_x: 0,
-                                      crop_y: 0,
-                                      crop_w: 100,
-                                      crop_h: 100,
-                                      rotacion: 0,
-                                      preview_size: 'lg',
-                                      fecha_documento: m.fecha_infraccion,
-                                      notas: m.notas,
-                                      persona_nombre: m.persona_nombre,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 text-red-400 hover:text-red-300 whitespace-nowrap"
-                                >
-                                  <Expand className="w-3.5 h-3.5" />
-                                  Ver archivo
-                                </button>
+                                <div className="inline-flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setLightboxDoc({
+                                        id: -m.id,
+                                        persona_id: m.persona_id,
+                                        titulo: `Multa ${m.numero_expediente} — ${m.concepto}`,
+                                        tipo: 'Multa PDF',
+                                        es_principal_dni: 0,
+                                        archivo_url: m.archivo_url!,
+                                        nombre_archivo: m.nombre_archivo,
+                                        mime_type: m.mime_type,
+                                        crop_x: 0,
+                                        crop_y: 0,
+                                        crop_w: 100,
+                                        crop_h: 100,
+                                        rotacion: 0,
+                                        preview_size: 'lg',
+                                        fecha_documento: m.fecha_infraccion,
+                                        notas: m.notas,
+                                        persona_nombre: m.persona_nombre,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 text-red-400 hover:text-red-300 whitespace-nowrap"
+                                  >
+                                    <Expand className="w-3.5 h-3.5" />
+                                    Ver
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadAuthenticatedFile(
+                                        m.archivo_url!,
+                                        m.nombre_archivo || `multa_${m.numero_expediente}.bin`
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 text-zinc-300 hover:text-white whitespace-nowrap"
+                                    title="Descargar adjunto de multa"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    Descargar
+                                  </button>
+                                </div>
                               ) : (
                                 <span className="text-zinc-500">Sin adjunto</span>
                               )}

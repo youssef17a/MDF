@@ -13,7 +13,7 @@ import {
   Scissors,
   X,
 } from 'lucide-react';
-import { fetchAuthenticatedBlobUrl } from '../lib/api';
+import { downloadAuthenticatedFile, fetchAuthenticatedBlobUrl } from '../lib/api';
 import {
   autoTrimWhiteBorders,
   isPdfDocument,
@@ -466,15 +466,31 @@ export function DocumentCropViewer({
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleDownloadCropped}
-                title="Descargar imagen recortada"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-[#09090B] hover:bg-white/5 text-xs text-zinc-300 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                PNG
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadAuthenticatedFile(
+                      activeDoc.archivo_url,
+                      activeDoc.nombre_archivo || activeDoc.titulo
+                    )
+                  }
+                  title="Descargar archivo original (PDF o imagen)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-[#09090B] hover:bg-white/5 text-xs text-zinc-200 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5 text-red-400" />
+                  Archivo
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadCropped}
+                  title="Descargar imagen recortada PNG"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-[#09090B] hover:bg-white/5 text-xs text-zinc-300 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  PNG
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center justify-between text-xs text-zinc-500 border-t border-white/[0.06] pt-3">

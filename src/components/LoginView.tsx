@@ -63,12 +63,12 @@ export function LoginView({ needsSetup, onAuthenticated }: Props) {
           </div>
           <div>
             <h1 className="font-display text-xl font-bold tracking-tight text-white">
-              CrimsonDB
+              MDF
             </h1>
             <p className="text-xs text-zinc-400">
               {needsSetup
                 ? 'Configuración inicial de administrador'
-                : 'Acceso privado a expedientes'}
+                : 'Archivo Familiar Privado'}
             </p>
           </div>
         </div>

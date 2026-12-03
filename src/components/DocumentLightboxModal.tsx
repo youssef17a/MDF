@@ -349,6 +349,20 @@ export function DocumentLightboxModal({
             </button>
           ) : null}
 
+          <button
+            type="button"
+            onClick={() =>
+              downloadAuthenticatedFile(
+                documento.archivo_url,
+                documento.nombre_archivo || documento.titulo
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#121216] hover:bg-white/5 text-xs text-zinc-200 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5 text-red-400" />
+            Descargar original
+          </button>
+
           {canEdit && onOpenCrop && documento.id > 0 && (
             <button
               type="button"
@@ -560,9 +574,10 @@ export function DocumentLightboxModal({
       >
         <div className="truncate">
           {documento.nombre_archivo || documento.titulo}
-          {documento.fecha_documento ? ` · ${documento.fecha_documento}` : ''}
+          {documento.fecha_documento ? ` · Doc: ${documento.fecha_documento}` : ''}
+          {documento.fecha_caducidad ? ` · Caduca: ${documento.fecha_caducidad}` : ''}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={!renderedUrl}
@@ -578,6 +593,18 @@ export function DocumentLightboxModal({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#121216] hover:bg-white/5 text-zinc-200 disabled:opacity-40 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" /> Descargar PNG limpio
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadAuthenticatedFile(
+                documento.archivo_url,
+                documento.nombre_archivo || documento.titulo
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 text-white font-medium whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" /> Descargar original
           </button>
         </div>
       </div>

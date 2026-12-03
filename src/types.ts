@@ -2,10 +2,13 @@ export type TipoDocumento =
   | 'DNI'
   | 'Pasaporte'
   | 'Carnet Conducir'
+  | 'Tarjeta Sanitaria'
+  | 'Libro Familia'
   | 'Declaración'
   | 'Permiso Circulación'
   | 'ITV / Ficha Técnica'
   | 'Seguro'
+  | 'Factura / Garantía'
   | 'Contrato'
   | 'Multa PDF'
   | 'Otro';
@@ -13,6 +16,7 @@ export type TipoDocumento =
 export type EstadoVehiculo = 'Activo' | 'Baja temporal' | 'Vendido';
 export type EstadoMulta = 'Pendiente' | 'Gestionada' | 'Pagada' | 'Recurrida';
 export type UserRole = 'consulta' | 'editor' | 'admin';
+export type RecurrenceType = 'ninguno' | 'mensual' | 'anual';
 
 export interface AuthUser {
   id: number;
@@ -30,10 +34,18 @@ export interface Persona {
   id: number;
   nombre: string;
   apellidos: string;
+  parentesco?: string | null;
   dni: string;
   num_soporte: string | null;
   fecha_nacimiento: string | null;
   fecha_validez: string | null;
+  pasaporte_num?: string | null;
+  pasaporte_validez?: string | null;
+  carnet_validez?: string | null;
+  seguridad_social?: string | null;
+  seguro_medico?: string | null;
+  grupo_sanguineo?: string | null;
+  alergias?: string | null;
   lugar_nacimiento: string | null;
   nacionalidad: string | null;
   sexo: string | null;
@@ -69,6 +81,7 @@ export interface Documento {
   pagina_pdf?: number;
   preview_size?: string;
   fecha_documento: string | null;
+  fecha_caducidad?: string | null;
   notas: string;
   created_at?: string;
   persona_nombre?: string | null;
@@ -88,7 +101,9 @@ export interface Vehiculo {
   color: string;
   bastidor: string;
   fecha_itv: string | null;
+  fecha_seguro?: string | null;
   seguro_compania: string;
+  num_poliza?: string | null;
   estado: EstadoVehiculo;
   notas: string;
   created_at?: string;
@@ -125,10 +140,81 @@ export interface PersonaDetalle extends Persona {
   multas: Multa[];
 }
 
+export interface Recordatorio {
+  id: number;
+  titulo: string;
+  categoria: string;
+  persona_id: number | null;
+  vehiculo_id: number | null;
+  fecha_vencimiento: string;
+  avisar_dias_antes: number;
+  recurrente: RecurrenceType;
+  completado: number;
+  notas: string;
+  created_at?: string;
+  persona_nombre?: string | null;
+  vehiculo_matricula?: string | null;
+}
+
+export interface ExpirationItem {
+  key: string;
+  tipo: string;
+  titulo: string;
+  fecha_objetivo: string;
+  dias_restantes: number;
+  avisar_dias_antes: number;
+  persona_id: number | null;
+  persona_nombre: string | null;
+  vehiculo_id: number | null;
+  vehiculo_matricula: string | null;
+  documento_id: number | null;
+  recordatorio_id: number | null;
+}
+
+export interface BirthdayItem {
+  persona_id: number;
+  persona_nombre: string;
+  parentesco: string;
+  fecha: string;
+  dias_restantes: number;
+  cumple_anios: number;
+}
+
+export interface VencimientosResponse {
+  items: ExpirationItem[];
+  birthdays: BirthdayItem[];
+  counts: {
+    expired: number;
+    urgent7: number;
+    soon30: number;
+    totalUrgent: number;
+  };
+}
+
+export interface SmtpConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  encryption: 'tls' | 'ssl' | 'none';
+  username: string;
+  has_password: boolean;
+  from_email: string;
+  from_name: string;
+  recipients: string;
+  days_before: number;
+  send_on_expiry_day: boolean;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_message: string | null;
+  pending_due_count: number;
+}
+
 export interface DashboardStats {
   personas: number;
   documentos: number;
   vehiculos: number;
+  recordatoriosPendientes?: number;
+  vencimientosUrgentes?: number;
   multas: {
     total: number;
     pendientes: number;

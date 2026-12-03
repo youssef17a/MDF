@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Plus, Server, Shield, Trash2, UserCheck, Users, UserX } from 'lucide-react';
+import { KeyRound, Mail, Plus, Server, Shield, Trash2, UserCheck, Users, UserX } from 'lucide-react';
 import { apiFetch, apiJson } from '../lib/api';
 import type { AdminUser, AuthUser, UserRole } from '../types';
+import { SmtpConfigView } from './SmtpConfigView';
 import { UbuntuServerView } from './UbuntuServerView';
 
 interface Props {
@@ -15,7 +16,7 @@ const ROLE_LABELS: Record<UserRole, string> = {
 };
 
 export function AdminView({ currentUser }: Props) {
-  const [subTab, setSubTab] = useState<'usuarios' | 'ubuntu'>('usuarios');
+  const [subTab, setSubTab] = useState<'usuarios' | 'smtp' | 'ubuntu'>('usuarios');
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -127,6 +128,15 @@ export function AdminView({ currentUser }: Props) {
             Usuarios y Permisos ({users.length})
           </button>
           <button
+            onClick={() => setSubTab('smtp')}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              subTab === 'smtp' ? 'bg-red-600 text-white' : 'text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            Correo SMTP y Alertas
+          </button>
+          <button
             onClick={() => setSubTab('ubuntu')}
             className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               subTab === 'ubuntu' ? 'bg-red-600 text-white' : 'text-zinc-400 hover:text-zinc-100'
@@ -140,6 +150,8 @@ export function AdminView({ currentUser }: Props) {
 
       {subTab === 'ubuntu' ? (
         <UbuntuServerView />
+      ) : subTab === 'smtp' ? (
+        <SmtpConfigView />
       ) : (
         <div className="space-y-5">
           {error && (

@@ -12,21 +12,24 @@ $pdo = get_db();
 $cfg = load_mdf_config();
 $dbName = (string) ($cfg['db']['name'] ?? 'mdf_db');
 
-// 1. Aplicar esquema base idempotente
+// 1. Aplicar esquema base idempotente (crea tablas nuevas si no existen)
 $schemaPath = dirname(__DIR__) . '/schema.sql';
 if (is_file($schemaPath)) {
     $sql = file_get_contents($schemaPath);
     if ($sql !== false) {
         $statements = array_filter(array_map('trim', explode(';', $sql)));
         foreach ($statements as $stmt) {
-            if ($stmt !== '' && !str_starts_with($stmt, '--')) {
-                $pdo->exec($stmt);
+            // Eliminar comentarios iniciales antes de ejecutar
+            $clean = preg_replace('/^\s*--.*$/m', '', $stmt);
+            $clean = trim((string) $clean);
+            if ($clean !== '') {
+                $pdo->exec($clean);
             }
         }
     }
 }
 
-// 2. Migraciones incrementales seguras sobre tablas existentes
+// 2. Migraciones incrementales seguras sobre tablas existentes (sin destruir datos)
 $hasColumn = function (string $table, string $col) use ($pdo, $dbName): bool {
     $q = $pdo->prepare('
         SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
@@ -36,7 +39,41 @@ $hasColumn = function (string $table, string $col) use ($pdo, $dbName): bool {
     return (int) $q->fetchColumn() > 0;
 };
 
-// Permitir documentos vinculados solo a un vehículo (persona_id opcional)
+// Personas: parentesco, pasaporte, carnet conducir y datos médicos familiares
+if (!$hasColumn('personas', 'parentesco')) {
+    $pdo->exec('ALTER TABLE personas ADD COLUMN parentesco VARCHAR(60) NULL AFTER apellidos');
+}
+if (!$hasColumn('personas', 'pasaporte_num')) {
+    $pdo->exec('ALTER TABLE personas ADD COLUMN pasaporte_num VARCHAR(40) NULL AFTER fecha_validez');
+}
+if (!$hasColumn('personas', 'pasaporte_validez')) {
+    $pdo->exec('ALTER TABLE personas ADD COLUMN pasaporte_validez DATE NULL AFTER pasaporte_num');
+}
+if (!$hasColumn('personas', 'carnet_validez')) {
+    $pdo->exec('ALTER TABLE personas ADD COLUMN carnet_validez DATE NULL AFTER pasaporte_validez');
+}
+if (!$hasColumn('personas', 'seguridad_social')) {
+    $pdo->exec('ALTER TABLE personas ADD COLUMN seguridad_social VARCHAR(50) NULL AFTER carnet_validez');
+}
+if (!$hasColumn('personas', 'seguro_medico')) {
+    $pdo->exec('ALTER TABLE personas ADD COLUMN seguro_medico VARCHAR(120) NULL AFTER seguridad_social');
+}
+if (!$hasColumn('personas', 'grupo_sanguineo')) {
+    $pdo->exec('ALTER TABLE personas ADD COLUMN grupo_sanguineo VARCHAR(16) NULL AFTER seguro_medico');
+}
+if (!$hasColumn('personas', 'alergias')) {
+    $pdo->exec('ALTER TABLE personas ADD COLUMN alergias TEXT NULL AFTER grupo_sanguineo');
+}
+
+// Vehículos: vencimiento del seguro y número de póliza
+if (!$hasColumn('vehiculos', 'fecha_seguro')) {
+    $pdo->exec('ALTER TABLE vehiculos ADD COLUMN fecha_seguro DATE NULL AFTER fecha_itv');
+}
+if (!$hasColumn('vehiculos', 'num_poliza')) {
+    $pdo->exec('ALTER TABLE vehiculos ADD COLUMN num_poliza VARCHAR(80) NULL AFTER seguro_compania');
+}
+
+// Documentos: persona_id opcional, vehiculo_id, paginación PDF, tamaño y fecha de caducidad
 $pdo->exec('ALTER TABLE documentos MODIFY COLUMN persona_id INT UNSIGNED NULL');
 
 if (!$hasColumn('documentos', 'vehiculo_id')) {
@@ -50,11 +87,20 @@ if (!$hasColumn('documentos', 'pagina_pdf')) {
 if (!$hasColumn('documentos', 'preview_size')) {
     $pdo->exec("ALTER TABLE documentos ADD COLUMN preview_size VARCHAR(16) NOT NULL DEFAULT 'md' AFTER pagina_pdf");
 }
+if (!$hasColumn('documentos', 'fecha_caducidad')) {
+    $pdo->exec('ALTER TABLE documentos ADD COLUMN fecha_caducidad DATE NULL AFTER fecha_documento');
+}
 
-// Asegurar ENUM completo de tipos de documento
+// Asegurar ENUM completo de tipos de documento familiares
 $pdo->exec("
     ALTER TABLE documentos
-    MODIFY COLUMN tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Declaración', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro'
+    MODIFY COLUMN tipo ENUM('DNI', 'Pasaporte', 'Carnet Conducir', 'Tarjeta Sanitaria', 'Libro Familia', 'Declaración', 'Permiso Circulación', 'ITV / Ficha Técnica', 'Seguro', 'Factura / Garantía', 'Contrato', 'Multa PDF', 'Otro') NOT NULL DEFAULT 'Otro'
+");
+
+// Asegurar fila única de configuración SMTP
+$pdo->exec("
+    INSERT IGNORE INTO smtp_config (id, enabled, port, encryption, from_name, days_before, send_on_expiry_day)
+    VALUES (1, 0, 587, 'tls', 'MDF — Archivo Familiar', 7, 1)
 ");
 
 echo "[OK] Migración de MariaDB completada sin pérdida de datos.\n";

@@ -50,7 +50,7 @@ export function UbuntuServerView() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'instalar_expediente_ubuntu.sh';
+      a.download = 'instalar_mdf_ubuntu.sh';
       a.click();
       URL.revokeObjectURL(url);
     } finally {
@@ -66,8 +66,8 @@ export function UbuntuServerView() {
             Paquete de Montaje para Ubuntu Server (PHP + MariaDB)
           </h2>
           <p className="text-sm text-zinc-400 mt-1 max-w-2xl">
-            Archivos PHP con login, roles y control de documentos, esquema MariaDB, seguridad Apache y script de
-            instalación automática para desplegar en tu servidor Ubuntu.
+            Archivos PHP con login, roles, gestión familiar, recordatorios SMTP y esquema MariaDB con script de
+            instalación automática y actualización sin pérdida de datos.
           </p>
         </div>
 
@@ -87,8 +87,8 @@ export function UbuntuServerView() {
             <Terminal className="w-4 h-4" /> 01. Descargar y subir al servidor
           </div>
           <p className="text-xs text-zinc-300 mt-2 leading-relaxed">
-            Descarga el instalador <span className="font-mono text-white">instalar_expediente_ubuntu.sh</span> y
-            cópialo a tu servidor Ubuntu 22.04 o 24.04 por SCP o SFTP.
+            Descarga el instalador <span className="font-mono text-white">instalar_mdf_ubuntu.sh</span> y
+            cópialo a tu servidor Ubuntu 24.04 o 26.04 LTS por SCP o SFTP.
           </p>
         </div>
 
@@ -97,7 +97,7 @@ export function UbuntuServerView() {
             <Server className="w-4 h-4" /> 02. Ejecutar script de montaje
           </div>
           <pre className="mt-2 p-2.5 rounded-lg bg-[#09090B] border border-white/[0.06] font-mono text-xs text-zinc-200 overflow-x-auto">
-            sudo bash instalar_expediente_ubuntu.sh
+            sudo bash instalar_mdf_ubuntu.sh
           </pre>
         </div>
 
@@ -106,8 +106,8 @@ export function UbuntuServerView() {
             <FileCode2 className="w-4 h-4" /> 03. Datos locales en Ubuntu
           </div>
           <p className="text-xs text-zinc-300 mt-2 leading-relaxed">
-            Crea la base <span className="font-mono text-white">expediente_db</span> en MariaDB y guarda las fotos
-            de DNI, multas y PDFs en <span className="font-mono text-white">/var/www/expediente/uploads</span>.
+            Crea la base <span className="font-mono text-white">mdf_db</span> en MariaDB y guarda los adjuntos privados
+            fuera del DocumentRoot en <span className="font-mono text-white">/var/lib/mdf/uploads</span>.
           </p>
         </div>
       </div>

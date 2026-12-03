@@ -17,10 +17,13 @@ const TIPOS_DOC: TipoDocumento[] = [
   'DNI',
   'Pasaporte',
   'Carnet Conducir',
+  'Tarjeta Sanitaria',
+  'Libro Familia',
   'Declaración',
   'Permiso Circulación',
   'ITV / Ficha Técnica',
   'Seguro',
+  'Factura / Garantía',
   'Contrato',
   'Multa PDF',
   'Otro',
@@ -80,10 +83,18 @@ export function PersonaModal({
   const [form, setForm] = useState({
     nombre: initial?.nombre || '',
     apellidos: initial?.apellidos || '',
+    parentesco: initial?.parentesco || '',
     dni: initial?.dni || '',
     num_soporte: initial?.num_soporte || '',
     fecha_nacimiento: initial?.fecha_nacimiento || '',
     fecha_validez: initial?.fecha_validez || '',
+    pasaporte_num: initial?.pasaporte_num || '',
+    pasaporte_validez: initial?.pasaporte_validez || '',
+    carnet_validez: initial?.carnet_validez || '',
+    seguridad_social: initial?.seguridad_social || '',
+    seguro_medico: initial?.seguro_medico || '',
+    grupo_sanguineo: initial?.grupo_sanguineo || '',
+    alergias: initial?.alergias || '',
     lugar_nacimiento: initial?.lugar_nacimiento || '',
     nacionalidad: initial?.nacionalidad || '',
     sexo: initial?.sexo || '',
@@ -120,7 +131,7 @@ export function PersonaModal({
   };
 
   return (
-    <ModalShell title={initial ? 'Editar Persona' : 'Nueva Persona'} onClose={onClose}>
+    <ModalShell title={initial ? 'Editar Persona / Familiar' : 'Nueva Persona / Familiar'} onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
@@ -128,7 +139,7 @@ export function PersonaModal({
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className={labelCls}>Nombre *</label>
             <input
@@ -148,6 +159,25 @@ export function PersonaModal({
               onChange={(e) => setForm({ ...form, apellidos: e.target.value })}
               placeholder="Ej. Martínez García"
             />
+          </div>
+          <div>
+            <label className={labelCls}>Parentesco / Rol familiar</label>
+            <input
+              list="mdf-parentescos"
+              className={inputCls}
+              value={form.parentesco}
+              onChange={(e) => setForm({ ...form, parentesco: e.target.value })}
+              placeholder="Padre, Madre, Hijo/a..."
+            />
+            <datalist id="mdf-parentescos">
+              <option value="Titular" />
+              <option value="Cónyuge / Pareja" />
+              <option value="Padre" />
+              <option value="Madre" />
+              <option value="Hijo / Hija" />
+              <option value="Hermano / Hermana" />
+              <option value="Abuelo / Abuela" />
+            </datalist>
           </div>
         </div>
 
@@ -196,7 +226,7 @@ export function PersonaModal({
             />
           </div>
           <div>
-            <label className={labelCls}>Fecha validez DNI</label>
+            <label className={labelCls}>Caducidad DNI</label>
             <input
               type="date"
               className={`${inputCls} font-mono`}
@@ -215,7 +245,86 @@ export function PersonaModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {/* Pasaporte y Carnet de Conducir (con alertas automáticas de caducidad) */}
+        <div className="pt-3 border-t border-white/[0.06] space-y-3">
+          <div className="text-xs font-semibold text-red-400">
+            Pasaporte y Carnet de Conducir (con recordatorio automático antes de caducar)
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className={labelCls}>Nº Pasaporte</label>
+              <input
+                className={`${inputCls} font-mono uppercase`}
+                value={form.pasaporte_num}
+                onChange={(e) => setForm({ ...form, pasaporte_num: e.target.value.toUpperCase() })}
+                placeholder="PAD123456"
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Caducidad Pasaporte</label>
+              <input
+                type="date"
+                className={`${inputCls} font-mono`}
+                value={form.pasaporte_validez}
+                onChange={(e) => setForm({ ...form, pasaporte_validez: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Caducidad Carnet Conducir</label>
+              <input
+                type="date"
+                className={`${inputCls} font-mono`}
+                value={form.carnet_validez}
+                onChange={(e) => setForm({ ...form, carnet_validez: e.target.value })}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Salud y emergencias */}
+        <div className="pt-3 border-t border-white/[0.06] space-y-3">
+          <div className="text-xs font-semibold text-zinc-300">Datos Médicos y Emergencias</div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className={labelCls}>Nº Seguridad Social / TSI</label>
+              <input
+                className={`${inputCls} font-mono uppercase`}
+                value={form.seguridad_social}
+                onChange={(e) => setForm({ ...form, seguridad_social: e.target.value.toUpperCase() })}
+                placeholder="28/12345678/90"
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Seguro médico privado</label>
+              <input
+                className={inputCls}
+                value={form.seguro_medico}
+                onChange={(e) => setForm({ ...form, seguro_medico: e.target.value })}
+                placeholder="Sanitas, Adeslas..."
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Grupo sanguíneo</label>
+              <input
+                className={`${inputCls} font-mono uppercase`}
+                value={form.grupo_sanguineo}
+                onChange={(e) => setForm({ ...form, grupo_sanguineo: e.target.value.toUpperCase() })}
+                placeholder="0+, A-, B+..."
+              />
+            </div>
+          </div>
+          <div>
+            <label className={labelCls}>Alergias / Avisos médicos importantes</label>
+            <input
+              className={inputCls}
+              value={form.alergias}
+              onChange={(e) => setForm({ ...form, alergias: e.target.value })}
+              placeholder="Penicilina, frutos secos, ninguna conocida..."
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-white/[0.06]">
           <div className="sm:col-span-1">
             <label className={labelCls}>Lugar de nacimiento</label>
             <input
@@ -337,6 +446,7 @@ export function DocumentoUploadModal({
   const [autoTrim, setAutoTrim] = useState(true);
   const [previewSize, setPreviewSize] = useState<string>(defaultVehiculoId ? 'md' : 'card');
   const [fechaDocumento, setFechaDocumento] = useState('');
+  const [fechaCaducidad, setFechaCaducidad] = useState('');
   const [notas, setNotas] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState('');
@@ -384,6 +494,7 @@ export function DocumentoUploadModal({
       fd.append('crop_h', String(autoCrop.h));
       fd.append('preview_size', previewSize);
       if (fechaDocumento) fd.append('fecha_documento', fechaDocumento);
+      if (fechaCaducidad) fd.append('fecha_caducidad', fechaCaducidad);
       if (notas) fd.append('notas', notas);
       fd.append('archivo', file);
 
@@ -469,7 +580,7 @@ export function DocumentoUploadModal({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label className={labelCls}>Tipo de documento *</label>
             <select
@@ -506,12 +617,21 @@ export function DocumentoUploadModal({
             </select>
           </div>
           <div>
-            <label className={labelCls}>Fecha del documento</label>
+            <label className={labelCls}>Fecha documento</label>
             <input
               type="date"
               className={`${inputCls} font-mono`}
               value={fechaDocumento}
               onChange={(e) => setFechaDocumento(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Fecha caducidad (aviso)</label>
+            <input
+              type="date"
+              className={`${inputCls} font-mono`}
+              value={fechaCaducidad}
+              onChange={(e) => setFechaCaducidad(e.target.value)}
             />
           </div>
         </div>
@@ -626,6 +746,7 @@ export function DocumentoEditModal({
   const [vehiculoId, setVehiculoId] = useState<number>(doc.vehiculo_id || 0);
   const [esPrincipal, setEsPrincipal] = useState(doc.es_principal_dni === 1);
   const [fechaDocumento, setFechaDocumento] = useState(doc.fecha_documento || '');
+  const [fechaCaducidad, setFechaCaducidad] = useState(doc.fecha_caducidad || '');
   const [notas, setNotas] = useState(doc.notas || '');
   const [saving, setSaving] = useState(false);
 
@@ -642,6 +763,7 @@ export function DocumentoEditModal({
           tipo,
           es_principal_dni: doc.persona_id ? esPrincipal : false,
           fecha_documento: fechaDocumento,
+          fecha_caducidad: fechaCaducidad,
           notas,
         }),
       });
@@ -664,7 +786,7 @@ export function DocumentoEditModal({
             onChange={(e) => setTitulo(e.target.value)}
           />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className={labelCls}>Tipo</label>
             <select
@@ -686,6 +808,15 @@ export function DocumentoEditModal({
               className={`${inputCls} font-mono`}
               value={fechaDocumento}
               onChange={(e) => setFechaDocumento(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Fecha caducidad (aviso)</label>
+            <input
+              type="date"
+              className={`${inputCls} font-mono`}
+              value={fechaCaducidad}
+              onChange={(e) => setFechaCaducidad(e.target.value)}
             />
           </div>
         </div>
@@ -769,7 +900,9 @@ export function VehiculoModal({
     color: initial?.color || '',
     bastidor: initial?.bastidor || '',
     fecha_itv: initial?.fecha_itv || '',
+    fecha_seguro: initial?.fecha_seguro || '',
     seguro_compania: initial?.seguro_compania || '',
+    num_poliza: initial?.num_poliza || '',
     estado: (initial?.estado || 'Activo') as EstadoVehiculo,
     notas: initial?.notas || '',
   });
@@ -895,7 +1028,7 @@ export function VehiculoModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
-            <label className={labelCls}>Próxima ITV</label>
+            <label className={labelCls}>Próxima ITV (con aviso)</label>
             <input
               type="date"
               className={`${inputCls} font-mono`}
@@ -904,12 +1037,12 @@ export function VehiculoModal({
             />
           </div>
           <div>
-            <label className={labelCls}>Aseguradora</label>
+            <label className={labelCls}>Vencimiento Seguro (aviso)</label>
             <input
-              className={inputCls}
-              value={form.seguro_compania}
-              onChange={(e) => setForm({ ...form, seguro_compania: e.target.value })}
-              placeholder="Mapfre"
+              type="date"
+              className={`${inputCls} font-mono`}
+              value={form.fecha_seguro}
+              onChange={(e) => setForm({ ...form, fecha_seguro: e.target.value })}
             />
           </div>
           <div>
@@ -925,6 +1058,27 @@ export function VehiculoModal({
                 </option>
               ))}
             </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Aseguradora</label>
+            <input
+              className={inputCls}
+              value={form.seguro_compania}
+              onChange={(e) => setForm({ ...form, seguro_compania: e.target.value })}
+              placeholder="Mapfre, Mutua, Allianz..."
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Nº de Póliza</label>
+            <input
+              className={`${inputCls} font-mono uppercase`}
+              value={form.num_poliza}
+              onChange={(e) => setForm({ ...form, num_poliza: e.target.value.toUpperCase() })}
+              placeholder="POL-994821"
+            />
           </div>
         </div>
 

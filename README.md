@@ -1,6 +1,6 @@
-# MDF — Sistema de Gestión de Expedientes, Documentos, Vehículos y Multas
+# MDF — Archivo Familiar, Documentos, Vehículos y Vencimientos
 
-Aplicación web completa (interfaz oscura y roja de MDF/CrimsonDB) preparada para despliegue nativo en **Ubuntu Server 26.04 LTS** (también compatible con Ubuntu 24.04 y 22.04 LTS) mediante **Apache2 + PHP (8.5 o versión estable del sistema) + MariaDB + Git**, **sin Docker** y sin depender de Node.js ni servicios externos en producción.
+Aplicación web completa (interfaz oscura y roja de **MDF**) preparada para despliegue nativo en **Ubuntu Server 26.04 LTS** (también compatible con Ubuntu 24.04 y 22.04 LTS) mediante **Apache2 + PHP (8.5 o versión estable del sistema) + MariaDB + Git**, **sin Docker** y sin depender de Node.js ni servicios externos en producción.
 
 ---
 
@@ -10,19 +10,20 @@ Aplicación web completa (interfaz oscura y roja de MDF/CrimsonDB) preparada par
   - Configuración inicial del primer administrador desde la pantalla de inicio de sesión (`needsSetup`).
   - Inicio de sesión con protección anti fuerza bruta (bloqueo temporal tras 5 intentos fallidos por IP/usuario o 15 por IP en 15 minutos).
   - Gestión de usuarios desde el panel **Administración**: `Solo consulta`, `Consultar y editar` y `Administrador total`, activación/desactivación y cambio de contraseñas.
-- **Personas**: ficha completa con DNI, número de soporte, fecha de nacimiento, fecha de validez, lugar de nacimiento, nacionalidad, sexo, teléfono, correo, dirección, ciudad, código postal y notas.
-- **Documentos**: subida de imágenes (`JPG`, `PNG`, `WEBP`) y `PDF`, selección del documento DNI principal mostrado en la ficha, recorte interactivo, rotación, selector de página PDF, autorecorte de bordes blancos y previsualización a medida (`DNI`, `Pasaporte`, `Mediano`, `Grande`, `Página completa`).
-- **Vehículos**: alta, edición, asignación a persona, matrícula, bastidor, fecha ITV, compañía de seguro y estado (`Activo`, `Baja temporal`, `Vendido`).
-- **Multas**: registro y asociación a persona y vehículo, cambio rápido de estado (`Pendiente`, `Gestionada`, `Pagada`, `Recurrida`) y subida/reemplazo de archivo adjunto (imagen o PDF).
+- **Personas y familia**: ficha completa con parentesco, DNI, número de soporte, pasaporte y su caducidad, carnet de conducir y su caducidad, fecha de nacimiento (aviso de cumpleaños), lugar de nacimiento, nacionalidad, sexo, seguridad social / tarjeta sanitaria, seguro médico, grupo sanguíneo, alergias, teléfono, correo, dirección y notas.
+- **Documentos y descarga original**: subida de imágenes (`JPG`, `PNG`, `WEBP`) y `PDF`, fecha de emisión y de caducidad, descarga del archivo original con un clic o del recorte PNG limpio, selección del documento DNI principal mostrado en la ficha, recorte interactivo, rotación, selector de página PDF, autorecorte de bordes blancos y previsualización a medida.
+- **Vehículos**: alta, edición, asignación a persona, matrícula, bastidor, fecha ITV, vencimiento de seguro, aseguradora, número de póliza, estado (`Activo`, `Baja temporal`, `Vendido`) y subida de documentos específicos del vehículo.
+- **Multas**: registro y asociación a persona y vehículo, cambio rápido de estado (`Pendiente`, `Gestionada`, `Pagada`, `Recurrida`), subida/reemplazo y descarga del archivo adjunto.
+- **Vencimientos y Recordatorios SMTP**: panel unificado con todo lo que caduca en la familia (DNI, Pasaporte, Carnet, ITV, Seguro, Documentos y Recordatorios del Hogar/Salud/Impuestos) + configuración SMTP en **Administración** para recibir avisos por correo 7 días antes mediante tarea diaria automática (`/etc/cron.d/mdf-reminders`).
 
 ---
 
 ## Arquitectura de despliegue y seguridad
 
 - **Código fuente servido por Apache2**: `/var/www/mdf/public` (solo HTML/JS/CSS compilados, `.htaccess` y `api.php`).
-- **Lógica PHP privada**: `/var/www/mdf/api` y `/var/www/mdf/config` (fuera del `DocumentRoot`).
-- **Archivos adjuntos privados**: `/var/lib/mdf/uploads` (**fuera del `DocumentRoot`**). Ningún documento o multa es accesible por URL directa; todas las descargas y vistas previas pasan por `/api/files/documento/{id}` y `/api/files/multa/{id}` con cabecera `Authorization: Bearer`.
-- **Credenciales aisladas**: `/etc/mdf/config.php` con permisos `0640` (`root:www-data`), nunca incluidas en el repositorio. Plantilla de ejemplo en `ubuntu-server-php/config/config.example.php`.
+- **Lógica PHP privada**: `/var/www/mdf/api`, `/var/www/mdf/config` y `/var/www/mdf/cli` (fuera del `DocumentRoot`).
+- **Archivos adjuntos privados**: `/var/lib/mdf/uploads` (**fuera del `DocumentRoot`**). Ningún documento o multa es accesible por URL directa; todas las descargas (`?download=1`) y vistas previas pasan por `/api/files/documento/{id}` y `/api/files/multa/{id}` con cabecera `Authorization: Bearer`.
+- **Credenciales aisladas**: `/etc/mdf/config.php` con permisos `0640` (`root:www-data`), nunca incluidas en el repositorio. La contraseña SMTP se guarda cifrada con `AES-256-GCM` en MariaDB.
 - **Permisos mínimos**: el código en `/var/www/mdf` pertenece a `root:www-data` (`0750` directorios, `0640` archivos), por lo que el usuario web `www-data` no puede modificar ningún archivo PHP ni HTML.
 - **Base de datos MariaDB**: consultas preparadas PDO (`ATTR_EMULATE_PREPARES => false`), hashes `PASSWORD_ARGON2ID` y tokens de sesión `SHA-256`.
 
